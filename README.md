@@ -11,9 +11,17 @@ Each task gets its own git worktree and branch, so agents never touch your main 
 - Push the branch and open a pull request (draft by default). Push again to update it.
 - Delete a task to remove its folder (and, if you like, its local branch).
 
-It uses your existing `claude`, `codex` and `gh` logins. No API keys. Nothing leaves your Mac except the git pushes and PRs you start.
+It uses your existing `claude`, `codex` and `gh` logins. The desktop app keeps its task history and Git worktrees on your Mac. Claude Code and Codex use their usual services when you run tasks.
 
-## Setup (once per Mac)
+## Install on an M6 Mac
+
+1. Open `Orchestrator-1.1.0-M6.dmg` and drag **Orchestrator** into **Applications**.
+2. Open **Orchestrator** from Applications and eject the disk image.
+3. Install and sign in to the command-line tools you plan to use. The DMG bundles Node.js. Git is available through Apple's Command Line Tools (`xcode-select --install`). GitHub actions use `gh auth login`, and agent tasks use `claude` or `codex`.
+
+The local build is ad-hoc signed. A downloaded copy may require a one-time approval in **System Settings → Privacy & Security → Open Anyway**.
+
+## Build from source
 
 1. Make sure these work in Terminal:
    - `xcode-select --install` (Apple's command line tools, if you don't have them)
@@ -28,7 +36,7 @@ It uses your existing `claude`, `codex` and `gh` logins. No API keys. Nothing le
    ```
    This builds **Orchestrator.app** in your `~/Applications` folder and opens it. Drag it to the Dock if you like.
 
-Run `bash build-app.sh` again whenever you change the code. Run it from a Terminal where `which claude` and `which codex` work, because the app remembers that Terminal's PATH.
+Run `bash build-app.sh` again whenever you change the code. The development build uses the Terminal's Node.js and PATH. To build a drag-to-install DMG with the bundled arm64 runtime, run `bash build-app.sh --dmg` with a Swift toolchain that supports `apple-m6`. The disk image goes in `dist/`.
 
 ## Using it
 
@@ -36,14 +44,15 @@ Run `bash build-app.sh` again whenever you change the code. Run it from a Termin
 - **New task** (⌘N): prompt, starting branch, agent(s).
 - **Full auto** (off by default): lets the agent run any command without asking.
   Off means Claude Code may edit files but not run commands, and Codex runs commands in its sandbox limited to the task folder.
-- **Push & open PR** commits everything in the task folder, pushes `orch/<task-name>` and opens the PR into the starting branch.
-- Ignored `.env` files in the repo root are copied into each task folder so the project can run. They are never committed.
+- **Push & open PR** stages task changes, pushes `orch/<task-name>` and opens the PR into the starting branch. The PR body starts blank and the app's commit message uses the title.
+- Ignored root `.env` files can be copied into the task folder. The app excludes copied paths when staging and refuses to push if one appears in the index or task commit history.
 
 ## Where things live
 
 - `~/.orchestrator/` holds the task list, output logs, and `worktrees/` (one folder per task).
 - `~/.orchestrator/app.log` has the server log if something goes wrong.
 - The app picks its own local port and shuts everything down (including running agents) when you quit.
+- A single Orchestrator server can use a given data directory at a time.
 
 ## Without the Mac app
 

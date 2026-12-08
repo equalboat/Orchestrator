@@ -29,8 +29,19 @@ git(local, 'config', 'user.email', 't@example.com'); git(local, 'config', 'user.
 fs.writeFileSync(path.join(local, '.env'), 'SECRET=1\n');      // ignored: should be copied
 fs.writeFileSync(path.join(local, '.env.local'), 'X=1\n');     // not ignored: must not be copied
 
+const fakeBin = path.join(T, 'bin');
+fs.mkdirSync(fakeBin);
+const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+fs.writeFileSync(path.join(fakeBin, 'git'), `#!/bin/sh
+case "$1 $2 $5" in
+  'worktree add orch/delete-during-setup-'*) touch "$FAKE_SETUP_MARKER"; sleep 1 ;;
+esac
+exec "$FAKE_REAL_GIT" "$@"
+`, { mode: 0o755 });
+
 const env = {
   ...process.env, ORCH_HOME: path.join(T, 'home'), ORCH_CLONE_DIR: path.join(T, 'clones'),
+  PATH: fakeBin + path.delimiter + process.env.PATH, FAKE_REAL_GIT: realGit, FAKE_SETUP_MARKER: path.join(T, 'setup-started'),
   ORCH_CLAUDE_BIN: path.join(__dirname, 'fake-claude.js'), ORCH_CODEX_BIN: path.join(__dirname, 'fake-codex.js'),
   ORCH_GH_BIN: path.join(__dirname, 'fake-gh.sh'), FAKE_GH_ORIGIN: origin, FAKE_GH_LOG: path.join(T, 'gh.log'),
   FAKE_ARGS_LOG: path.join(T, 'args.log'), FAKE_DELAY: '1500',
@@ -91,7 +102,13 @@ const isAlive = pid => { try { process.kill(pid, 0); return true; } catch { retu
   await api('POST', '/api/repos', { path: T }, true);
   ok(true, 'rejects a folder that is not a git repo');
   const cloned = await api('POST', '/api/repos/clone', { repo: 'https://github.com/example/demo2.git' });
-  ok(cloned.path === path.join(env.ORCH_CLONE_DIR, 'demo2') && fs.existsSync(path.join(cloned.path, 'README.md')), 'clones from GitHub with gh into the clone folder');
+  ok(cloned.path === fs.realpathSync(path.join(env.ORCH_CLONE_DIR, 'demo2')) && fs.existsSync(path.join(cloned.path, 'README.md')), 'clones from GitHub with gh into the clone folder');
+  const reused = await api('POST', '/api/repos/clone', { repo: 'EXAMPLE/demo2' });
+  ok(reused.id === cloned.id, 'reuses a checkout with the requested GitHub origin');
+  const collision = await api('POST', '/api/repos/clone', { repo: 'other/demo2' }, true);
+  ok(/already exists/.test(collision.error), 'refuses to reuse a checkout with a different GitHub origin');
+  await assert.rejects(startServer(), /server exited 1/);
+  ok((await api('GET', '/api/state')).repos.length === 2, 'a second server cannot take over the active state directory');
   const br = await api('GET', `/api/repos/${repo.id}/branches`);
   ok(br.branches.includes('main') && br.branches.includes('develop'), 'lists branches to start from');
   ok((await api('GET', '/api/github/repos')).repos.includes('example/demo'), 'lists GitHub repos for the picker');
@@ -135,9 +152,11 @@ const isAlive = pid => { try { process.kill(pid, 0); return true; } catch { retu
   ok(events.join('').includes('event: line') && events.join('').includes('event: task'), 'live events stream to the window');
 
   console.log('Changes');
+  const beforeDiff = git(tc.path, 'status', '--porcelain');
   const d = await api('GET', `/api/tasks/${tc.id}/diff`);
   ok(d.patch.includes('hello.txt') && d.patch.includes('+Edited by fake claude'), 'diff shows new and edited files');
   ok(!d.patch.includes('.env'), 'diff leaves out the ignored .env');
+  ok(git(tc.path, 'status', '--porcelain') === beforeDiff, 'opening Changes preserves the real Git index');
 
   console.log('Follow-ups');
   await api('POST', `/api/tasks/${tc.id}/message`, { prompt: 'Now make it louder' });
@@ -172,6 +191,9 @@ const isAlive = pid => { try { process.kill(pid, 0); return true; } catch { retu
   ok(!pidLine.split('\n').some(p => isAlive(Number(p))), 'Stop ends the agent process');
 
   console.log('Push and pull request');
+  fs.writeFileSync(path.join(tc.path, '.gitignore'), '');
+  const changedIgnore = await api('GET', `/api/tasks/${tc.id}/diff`);
+  ok(!changedIgnore.patch.includes('diff --git a/.env'), 'diff omits copied environment files after ignore rules change');
   await api('POST', `/api/tasks/${tc.id}/pr`, { title: 'Add greeting', body: 'Body text', draft: true });
   let t = (await api('GET', '/api/state')).tasks.find(x => x.id === tc.id);
   ok(t.prUrl === 'https://github.com/example/demo/pull/7', 'opens a pull request and saves its link');
@@ -179,6 +201,7 @@ const isAlive = pid => { try { process.kill(pid, 0); return true; } catch { retu
   const ghLog = fs.readFileSync(env.FAKE_GH_LOG, 'utf8');
   ok(/pr create --title Add greeting --body Body text --base main --head orch\/\S+ --draft/.test(ghLog), 'gh pr create gets title, body, base, head and draft');
   ok(!git(origin, 'ls-tree', '-r', '--name-only', tc.branch).split('\n').includes('.env'), 'the secret .env is not committed');
+  ok(git(origin, 'log', '-1', '--format=%B', tc.branch) === 'Add greeting', 'the app-generated commit message contains only the chosen title');
   fs.writeFileSync(path.join(tc.path, 'more.txt'), 'more\n');
   await api('POST', `/api/tasks/${tc.id}/pr`, { title: 'More' });
   ok((fs.readFileSync(env.FAKE_GH_LOG, 'utf8').match(/pr create/g) || []).length === 1, 'pushing again updates the same PR without a second one');
@@ -192,14 +215,14 @@ const isAlive = pid => { try { process.kill(pid, 0); return true; } catch { retu
   ok(true, 'refuses to push when there are no changes');
 
   console.log('Quit and restart');
-  const running = (await api('POST', '/api/tasks', { repoId: repo.id, prompt: 'SLOW running at quit', agents: ['claude'] })).tasks[0];
+  const running = (await api('POST', '/api/tasks', { repoId: repo.id, prompt: 'SLOW running at quit IGNORE-TERM', agents: ['claude'] })).tasks[0];
   await sleep(600);
   const pids = execFileSync('pgrep', ['-f', 'fake-claude.js -p SLOW running'], { encoding: 'utf8' }).trim().split('\n').map(Number);
   ac.abort();
   srv.stdin.end();   // what happens when the Mac app quits or crashes
   await new Promise(r => srv.on('exit', r));
   await sleep(300);
-  ok(pids.every(p => !isAlive(p)), 'closing the app stops running agents');
+  ok(pids.every(p => !isAlive(p)), 'closing the app stops agents that ignore SIGTERM');
   srv = await startServer(); token = await getToken(srv); api = mkApi(srv, token);
   st = await api('GET', '/api/state');
   const r2 = st.tasks.find(x => x.id === running.id);
@@ -208,6 +231,13 @@ const isAlive = pid => { try { process.kill(pid, 0); return true; } catch { retu
   ok((await api('GET', `/api/tasks/${tc.id}/log`)).lines.length > 5, 'output history persists');
 
   console.log('Delete');
+  const creating = api('POST', '/api/tasks', { repoId: repo.id, prompt: 'Delete during setup', agent: 'claude' });
+  await waitFor(() => fs.existsSync(env.FAKE_SETUP_MARKER), 5000, 'worktree setup to begin');
+  const settingUp = (await api('GET', '/api/state')).tasks.find(t => t.title === 'Delete during setup');
+  await api('DELETE', `/api/tasks/${settingUp.id}?deleteBranch=1`);
+  ok((await creating).tasks.length === 0 && !fs.existsSync(settingUp.path)
+    && !git(local, 'branch', '--list', settingUp.branch)
+    && !argsLog().some(entry => entry.a.includes('Delete during setup')), 'deleting during setup leaves no worktree, branch, or agent');
   await api('DELETE', `/api/tasks/${tx.id}?deleteBranch=1`);
   ok(!fs.existsSync(tx.path) && !git(local, 'branch', '--list', tx.branch), 'delete removes the folder and the local branch');
   await api('DELETE', `/api/repos/${repo.id}`, null, true);

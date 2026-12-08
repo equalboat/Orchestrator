@@ -224,7 +224,7 @@ dialogSubmit($('taskDialog'), $('taskForm'), async () => {
     base: $('tfBase').value, agents, fullAuto: $('tfAuto').checked,
   });
   for (const t of tasks) if (!S.tasks.find(x => x.id === t.id)) S.tasks.unshift(t);
-  activeTab = 'output'; select(tasks[0].id);
+  if (tasks.length) { activeTab = 'output'; select(tasks[0].id); }
 });
 
 // Add repository
@@ -269,7 +269,7 @@ $('prBtn').addEventListener('click', () => {
   } else {
     $('prHint').textContent = `Commits the changes on ${t.branch}, pushes the branch to GitHub and opens a pull request into ${t.base}.`;
     $('prTitle').value = t.title;
-    $('prBody').value = `${t.prompt}\n\nMade with ${agentName(t.agent)} via Orchestrator.`;
+    $('prBody').value = '';
     $('prBody').closest('label').classList.remove('hidden'); $('prDraft').closest('label').classList.remove('hidden');
     $('prSubmit').textContent = 'Push & open PR';
   }

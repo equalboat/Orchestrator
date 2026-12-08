@@ -107,6 +107,7 @@ const env = { ...process.env, ORCH_HOME: path.join(T, 'home'), ORCH_CLAUDE_BIN: 
   // push & PR
   click($('prBtn'));
   ok($('prDialog').open && $('prTitle').value === 'Add a contact page' && $('prDraft').checked, 'PR dialog prefilled, draft on');
+  ok($('prBody').value === '', 'PR description starts empty');
   $('prForm').dispatchEvent(new w.SubmitEvent('submit', { submitter: $('prSubmit'), cancelable: true }));
   await until(() => !$('prDialog').open, 'pr close', 15000);
   await until(() => !$('viewPrBtn').classList.contains('hidden'), 'view pr');
