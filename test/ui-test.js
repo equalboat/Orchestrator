@@ -1,0 +1,135 @@
+// Optional UI check (needs: npm install jsdom). Run: node test/ui-test.js "$PWD"
+// UI check: loads the real page + app.js in jsdom against a running server with stand-in agents.
+'use strict';
+const { JSDOM } = require('jsdom');
+const { spawn, execFileSync } = require('child_process');
+const fs = require('fs'), path = require('path'), os = require('os');
+const APP = process.argv[2];
+const T = fs.mkdtempSync(path.join(os.tmpdir(), 'orch-ui-'));
+const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let n = 0; const ok = (c, m) => { if (!c) throw new Error('FAIL: ' + m); n++; console.log('  ✓ ' + m); };
+
+const origin = path.join(T, 'origin.git'); git(T, 'init', '-q', '--bare', '-b', 'main', origin);
+const repoDir = path.join(T, 'webapp'); git(T, 'clone', '-q', origin, repoDir);
+git(repoDir, 'config', 'user.email', 't@e.com'); git(repoDir, 'config', 'user.name', 'T');
+fs.writeFileSync(path.join(repoDir, 'README.md'), '# webapp\n'); git(repoDir, 'add', '-A'); git(repoDir, 'commit', '-qm', 'init'); git(repoDir, 'push', '-q', 'origin', 'main');
+
+const env = { ...process.env, ORCH_HOME: path.join(T, 'home'), ORCH_CLAUDE_BIN: path.join(APP, 'test/fake-claude.js'),
+  ORCH_CODEX_BIN: path.join(APP, 'test/fake-codex.js'), ORCH_GH_BIN: path.join(APP, 'test/fake-gh.sh'), FAKE_GH_LOG: path.join(T, 'gh.log'), FAKE_DELAY: '2500',
+  GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@e.com', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@e.com' };
+
+(async () => {
+  const srv = spawn(process.execPath, [path.join(APP, 'server.js')], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+  const base = await new Promise(r => { let b = ''; srv.stdout.on('data', d => { b += d; const m = b.match(/ORCH_READY (\S+)/); if (m) r(m[1]); }); });
+  const html = await (await fetch(base)).text();
+  const errors = [];
+  const dom = new JSDOM(html, { url: base, runScripts: 'outside-only', pretendToBeVisual: true });
+  const w = dom.window;
+  w.console.error = (...a) => errors.push(a.join(' '));
+  w.addEventListener('error', e => errors.push(e.message));
+  w.addEventListener('unhandledrejection', e => errors.push(String(e.reason)));
+  w.fetch = (u, o) => fetch(new URL(u, base), o);
+  w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  w.HTMLDialogElement.prototype.close = function (v) { if (v !== undefined) this.returnValue = v; this.open = false; this.dispatchEvent(new w.Event('close')); };
+  w.HTMLElement.prototype.scrollIntoView = () => {};
+  w.EventSource = class {
+    constructor(u) {
+      this.l = {}; const ac = new AbortController(); this.ac = ac;
+      fetch(new URL(u, base), { signal: ac.signal }).then(async r => {
+        setTimeout(() => this.onopen && this.onopen(), 0);
+        let buf = ''; const dec = new TextDecoder();
+        for await (const c of r.body) {
+          buf += dec.decode(c); let i;
+          while ((i = buf.indexOf('\n\n')) >= 0) {
+            const blk = buf.slice(0, i); buf = buf.slice(i + 2);
+            const ev = (blk.match(/^event: (.*)$/m) || [])[1]; const data = (blk.match(/^data: (.*)$/m) || [])[1];
+            if (ev && data && this.l[ev]) this.l[ev].forEach(f => f({ data }));
+          }
+        }
+      }).catch(() => {});
+    }
+    addEventListener(t, f) { (this.l[t] ||= []).push(f); }
+    close() { this.ac.abort(); }
+  };
+  w.eval(fs.readFileSync(path.join(APP, 'public/app.js'), 'utf8'));
+  const $ = id => w.document.getElementById(id);
+  const click = el => el.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+  const until = async (fn, what, ms = 10000) => { const e = Date.now() + ms; while (Date.now() < e) { if (fn()) return; await sleep(100); } throw new Error('timeout: ' + what); };
+
+  await until(() => $('toolStatus').children.length === 4, 'tool status');
+  ok(!$('emptyState').classList.contains('hidden') && $('emptyAddRepo').textContent === 'Add a repository', 'first launch shows the welcome screen');
+  ok([...$('toolStatus').children].every(s => !s.classList.contains('missing')), 'shows Claude Code, Codex, GitHub CLI and git as found');
+
+  click($('emptyAddRepo'));
+  ok($('repoDialog').open, 'Add repository opens');
+  ok($('rfChoose').classList.contains('hidden'), 'native Choose… button is hidden outside the Mac app');
+  $('rfPath').value = repoDir;
+  $('repoForm').dispatchEvent(new w.SubmitEvent('submit', { submitter: $('rfSubmit'), cancelable: true }));
+  await until(() => !$('repoDialog').open, 'repo dialog close');
+  await until(() => $('repoList').textContent.includes('webapp'), 'repo in sidebar');
+  ok(true, 'repo appears in the sidebar');
+
+  click($('newTaskBtn'));
+  await until(() => $('tfBase').options.length > 0, 'branches');
+  ok($('taskDialog').open && $('tfBase').value === 'main', 'New task opens with the default branch picked');
+  $('tfPrompt').value = 'Add a contact page'; $('tfCodex').checked = true;
+  $('taskForm').dispatchEvent(new w.SubmitEvent('submit', { submitter: $('tfSubmit'), cancelable: true }));
+  await until(() => !$('taskDialog').open, 'task dialog close');
+  await until(() => $('repoList').querySelectorAll('.task-item').length === 2, 'two tasks in sidebar');
+  ok(true, 'both agents show up as tasks in the sidebar');
+  ok(!$('taskView').classList.contains('hidden') && $('tvTitle').textContent === 'Add a contact page', 'the new task opens');
+  await until(() => $('log').textContent.includes('Working on: Add a contact page') || $('log').textContent.includes('Codex did'), 'live output');
+  ok(true, 'agent output streams into the window live');
+  ok(!$('stopBtn').classList.contains('hidden') && $('prBtn').disabled, 'while running: Stop shown, Push disabled');
+  await until(() => [...$('repoList').querySelectorAll('.status-dot')].every(d => d.classList.contains('done')), 'both done', 15000);
+  ok($('repoList').textContent.includes('Ready for review'), 'finished tasks show Ready for review');
+  await until(() => $('stopBtn').classList.contains('hidden'), 'header refresh');
+  ok(!$('prBtn').disabled, 'Push enabled when done');
+
+  // switch to the Claude task and look at changes
+  const claudeItem = [...$('repoList').querySelectorAll('.task-item')].find(e => e.textContent.includes('Claude Code'));
+  click(claudeItem);
+  await until(() => $('log').textContent.includes('Working on'), 'claude log');
+  click(w.document.querySelector('.tab[data-tab="changes"]'));
+  await until(() => $('diff').querySelectorAll('.dfile').length === 2, 'diff files');
+  ok($('diff').textContent.includes('hello.txt') && $('diff').querySelector('.dl.a'), 'Changes tab shows each file with added lines');
+  ok($('changeCount').textContent === '2', 'tab shows the number of changed files');
+
+  // follow-up
+  click(w.document.querySelector('.tab[data-tab="output"]'));
+  $('followupInput').value = 'Make it blue';
+  $('followupForm').dispatchEvent(new w.SubmitEvent('submit', { cancelable: true }));
+  await until(() => $('log').textContent.includes('Make it blue'), 'follow-up shown');
+  await until(() => $('stopBtn').classList.contains('hidden') && $('log').textContent.split('Finished in').length === 3, 'follow-up done', 15000);
+  ok($('followupInput').value === '', 'follow-up sends and the agent runs again');
+
+  // push & PR
+  click($('prBtn'));
+  ok($('prDialog').open && $('prTitle').value === 'Add a contact page' && $('prDraft').checked, 'PR dialog prefilled, draft on');
+  $('prForm').dispatchEvent(new w.SubmitEvent('submit', { submitter: $('prSubmit'), cancelable: true }));
+  await until(() => !$('prDialog').open, 'pr close', 15000);
+  await until(() => !$('viewPrBtn').classList.contains('hidden'), 'view pr');
+  ok($('viewPrBtn').href.includes('/pull/7') && $('prBtn').textContent === 'Push new commits', 'View PR link appears; button becomes Push new commits');
+  ok($('log').querySelector('a[href*="/pull/7"]'), 'PR link is clickable in the output');
+
+  // error path in a dialog
+  click($('addRepoBtn'));
+  $('rfPath').value = '/nope/missing';
+  $('repoForm').dispatchEvent(new w.SubmitEvent('submit', { submitter: $('rfSubmit'), cancelable: true }));
+  await until(() => $('rfError').textContent.length > 0, 'error shown');
+  ok($('repoDialog').open && $('rfError').textContent.includes('does not exist'), 'bad folder shows an error and keeps the dialog open');
+  $('repoDialog').close('cancel');
+
+  // delete
+  click($('deleteBtn'));
+  ok($('confirmDialog').open && !$('cfCheckWrap').classList.contains('hidden'), 'Delete asks to confirm, with a delete-branch option');
+  $('confirmDialog').close('ok');
+  await until(() => $('repoList').querySelectorAll('.task-item').length === 1, 'deleted');
+  ok(true, 'deleting removes the task from the sidebar');
+
+  ok(errors.length === 0, 'no script errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
+  srv.kill('SIGTERM');
+  console.log(`\nUI: all ${n} checks passed.`);
+  process.exit(0);
+})().catch(e => { console.error(e); process.exit(1); });

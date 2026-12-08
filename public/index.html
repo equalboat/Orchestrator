@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="orch-token" content="__TOKEN__">
+<title>Orchestrator</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="side-head">
+      <span class="brand">Orchestrator</span>
+      <button class="btn primary small" id="newTaskBtn" title="New task (⌘N)">New task</button>
+    </div>
+    <div id="toolStatus" class="tools"></div>
+    <div id="repoList" class="repo-list"></div>
+    <button class="btn ghost add-repo" id="addRepoBtn">+ Add repository</button>
+  </aside>
+
+  <main class="main" id="main">
+    <div class="empty" id="emptyState">
+      <h2>Run coding agents side by side</h2>
+      <p>Each task gets its own branch and folder, so Claude Code and Codex can work at the same time without stepping on each other.</p>
+      <ol>
+        <li>Add a repository from your Mac or GitHub.</li>
+        <li>Start a task with a prompt and pick an agent.</li>
+        <li>Watch it work, review the changes, then push and open a pull request.</li>
+      </ol>
+      <button class="btn primary" id="emptyAddRepo">Add a repository</button>
+    </div>
+
+    <section class="task-view hidden" id="taskView">
+      <header class="task-head">
+        <div class="task-title-row">
+          <span class="status-dot" id="tvDot"></span>
+          <h1 id="tvTitle"></h1>
+        </div>
+        <div class="task-meta" id="tvMeta"></div>
+        <div class="task-actions">
+          <button class="btn small" id="stopBtn">Stop</button>
+          <button class="btn small" id="openFolderBtn">Show in Finder</button>
+          <button class="btn small" id="openCodeBtn">Open in VS Code</button>
+          <button class="btn small primary" id="prBtn">Push &amp; open PR</button>
+          <a class="btn small" id="viewPrBtn" target="_blank" rel="noopener">View PR</a>
+          <button class="btn small danger-text" id="deleteBtn">Delete</button>
+        </div>
+        <div class="note hidden" id="tvNote"></div>
+        <nav class="tabs">
+          <button class="tab active" data-tab="output">Output</button>
+          <button class="tab" data-tab="changes">Changes <span id="changeCount" class="count"></span></button>
+        </nav>
+      </header>
+
+      <div class="tab-body" id="outputTab">
+        <div class="log" id="log"></div>
+        <form class="followup" id="followupForm">
+          <textarea id="followupInput" rows="2" placeholder="Send a follow-up to the agent (⌘↵)"></textarea>
+          <button class="btn primary" type="submit" id="followupBtn">Send</button>
+        </form>
+      </div>
+      <div class="tab-body hidden" id="changesTab">
+        <div class="diff-bar"><span id="diffStat"></span><button class="btn small" id="refreshDiff">Refresh</button></div>
+        <div class="diff" id="diff"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- New task -->
+<dialog id="taskDialog">
+  <form method="dialog" id="taskForm">
+    <h3>New task</h3>
+    <label>Repository <select id="tfRepo" required></select></label>
+    <label>Prompt <textarea id="tfPrompt" rows="6" required placeholder="What should the agent do?"></textarea></label>
+    <label>Name <span class="hint">(optional, used for the branch and PR title)</span><input id="tfTitle" placeholder="Short name"></label>
+    <div class="row">
+      <label>Start from branch <select id="tfBase"></select></label>
+    </div>
+    <fieldset>
+      <legend>Agent <span class="hint">(pick both to compare)</span></legend>
+      <label class="check"><input type="checkbox" id="tfClaude" checked> Claude Code</label>
+      <label class="check"><input type="checkbox" id="tfCodex"> Codex</label>
+    </fieldset>
+    <label class="check"><input type="checkbox" id="tfAuto"> Full auto: let the agent run any command without asking
+      <span class="hint block">Off: Claude Code can edit files but not run commands; Codex runs commands inside a sandbox limited to the task folder.</span></label>
+    <div class="error" id="tfError"></div>
+    <div class="dialog-actions">
+      <button class="btn" value="cancel" formnovalidate>Cancel</button>
+      <button class="btn primary" id="tfSubmit" value="ok">Start</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Add repository -->
+<dialog id="repoDialog">
+  <form method="dialog" id="repoForm">
+    <h3>Add a repository</h3>
+    <div class="seg">
+      <button type="button" class="seg-btn active" data-mode="local">On this Mac</button>
+      <button type="button" class="seg-btn" data-mode="github">From GitHub</button>
+    </div>
+    <div id="repoLocal">
+      <label>Folder
+        <div class="row tight"><input id="rfPath" placeholder="/Users/you/Developer/my-app"><button type="button" class="btn" id="rfChoose">Choose…</button></div>
+      </label>
+    </div>
+    <div id="repoGithub" class="hidden">
+      <label>Repository <input id="rfRemote" list="ghRepos" placeholder="owner/repo"></label>
+      <datalist id="ghRepos"></datalist>
+      <p class="hint" id="cloneHint"></p>
+    </div>
+    <div class="error" id="rfError"></div>
+    <div class="dialog-actions">
+      <button class="btn" value="cancel" formnovalidate>Cancel</button>
+      <button class="btn primary" id="rfSubmit" value="ok">Add</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Push & PR -->
+<dialog id="prDialog">
+  <form method="dialog" id="prForm">
+    <h3>Push and open a pull request</h3>
+    <p class="hint" id="prHint"></p>
+    <label>Title <input id="prTitle" required></label>
+    <label>Description <textarea id="prBody" rows="6"></textarea></label>
+    <label class="check"><input type="checkbox" id="prDraft" checked> Open as a draft</label>
+    <div class="error" id="prError"></div>
+    <div class="dialog-actions">
+      <button class="btn" value="cancel" formnovalidate>Cancel</button>
+      <button class="btn primary" id="prSubmit" value="ok">Push &amp; open PR</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Confirm -->
+<dialog id="confirmDialog">
+  <form method="dialog">
+    <h3 id="cfTitle"></h3>
+    <p id="cfText"></p>
+    <label class="check hidden" id="cfCheckWrap"><input type="checkbox" id="cfCheck"> <span id="cfCheckLabel"></span></label>
+    <div class="dialog-actions">
+      <button class="btn" value="cancel">Cancel</button>
+      <button class="btn danger" value="ok" id="cfOk">Delete</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/app.js"></script>
+</body>
+</html>
