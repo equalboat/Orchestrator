@@ -104,6 +104,12 @@ const env = { ...process.env, ORCH_HOME: path.join(T, 'home'), ORCH_CLAUDE_BIN: 
   await until(() => $('stopBtn').classList.contains('hidden') && $('log').textContent.split('Finished in').length === 3, 'follow-up done', 15000);
   ok($('followupInput').value === '', 'follow-up sends and the agent runs again');
 
+  click($('reviewTabBtn'));
+  ok(!$('reviewTab').classList.contains('hidden'), 'AI Review tab opens');
+  click($('reviewRun'));
+  await until(() => $('reviewTitle').textContent === 'No blocking issues found', 'AI review to finish');
+  ok($('reviewSummary').textContent.includes('Fixture review') && $('reviewUsage').textContent.includes('60 cached'), 'review shows a plain-language result and cache usage');
+
   // push & PR
   click($('prBtn'));
   ok($('prDialog').open && $('prTitle').value === 'Add a contact page' && $('prDraft').checked, 'PR dialog prefilled, draft on');

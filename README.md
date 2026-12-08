@@ -15,7 +15,7 @@ It uses your existing `claude`, `codex` and `gh` logins. The desktop app keeps i
 
 ## Install on an M6 Mac
 
-1. Open `Orchestrator-1.1.0-M6.dmg` and drag **Orchestrator** into **Applications**.
+1. Open `Orchestrator-1.2.0-M6.dmg` and drag **Orchestrator** into **Applications**.
 2. Open **Orchestrator** from Applications and eject the disk image.
 3. Install and sign in to the command-line tools you plan to use. The DMG bundles Node.js. Git is available through Apple's Command Line Tools (`xcode-select --install`). GitHub actions use `gh auth login`, and agent tasks use `claude` or `codex`.
 
@@ -44,6 +44,8 @@ Run `bash build-app.sh` again whenever you change the code. The development buil
 - **New task** (⌘N): prompt, starting branch, agent(s).
 - **Full auto** (off by default): lets the agent run any command without asking.
   Off means Claude Code may edit files but not run commands, and Codex runs commands in its sandbox limited to the task folder.
+- **AI Review** sends your task prompt and code diff to a fresh, read-only Codex session. Enable automatic reviews when creating a task, or select **Run AI review** on an existing task. Orchestrator remembers the new-task preference for that repository. Review results explain any suggested fixes or remaining uncertainty before you choose to open a PR.
+- A review covers the code diff. Check **Output** for tests the coding agent ran. Orchestrator reuses a completed review if the diff is unchanged and asks you to review again or confirm an override before pushing a changed or flagged diff.
 - **Push & open PR** stages task changes, pushes `orch/<task-name>` and opens the PR into the starting branch. The PR body starts blank and the app's commit message uses the title.
 - Ignored root `.env` files can be copied into the task folder. The app excludes copied paths when staging and refuses to push if one appears in the index or task commit history.
 

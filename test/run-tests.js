@@ -38,11 +38,17 @@ case "$1 $2 $5" in
 esac
 exec "$FAKE_REAL_GIT" "$@"
 `, { mode: 0o755 });
+const reviewLog = path.join(T, 'reviews.log');
+const codexFixture = path.join(fakeBin, 'codex');
+fs.writeFileSync(codexFixture, `#!/usr/bin/env node
+process.env.FAKE_REVIEW_LOG = ${JSON.stringify(reviewLog)};
+require(${JSON.stringify(path.join(__dirname, 'fake-codex.js'))});
+`, { mode: 0o755 });
 
 const env = {
   ...process.env, ORCH_HOME: path.join(T, 'home'), ORCH_CLONE_DIR: path.join(T, 'clones'),
   PATH: fakeBin + path.delimiter + process.env.PATH, FAKE_REAL_GIT: realGit, FAKE_SETUP_MARKER: path.join(T, 'setup-started'),
-  ORCH_CLAUDE_BIN: path.join(__dirname, 'fake-claude.js'), ORCH_CODEX_BIN: path.join(__dirname, 'fake-codex.js'),
+  ORCH_CLAUDE_BIN: path.join(__dirname, 'fake-claude.js'), ORCH_CODEX_BIN: codexFixture,
   ORCH_GH_BIN: path.join(__dirname, 'fake-gh.sh'), FAKE_GH_ORIGIN: origin, FAKE_GH_LOG: path.join(T, 'gh.log'),
   FAKE_ARGS_LOG: path.join(T, 'args.log'), FAKE_DELAY: '1500',
   GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com',
@@ -229,6 +235,35 @@ const isAlive = pid => { try { process.kill(pid, 0); return true; } catch { retu
   ok(r2.status === 'stopped' && /quit|closed/.test(r2.note), 'after a restart, interrupted tasks show as Stopped');
   ok(st.tasks.find(x => x.id === tc.id).prUrl, 'tasks and PR links persist across restarts');
   ok((await api('GET', `/api/tasks/${tc.id}/log`)).lines.length > 5, 'output history persists');
+
+  console.log('AI review');
+  const reviewed = (await api('POST', '/api/tasks', {
+    repoId: repo.id, title: 'Review change', prompt: 'BLOCKING_FIXTURE', agent: 'codex', autoReview: true,
+  })).tasks[0];
+  const getReview = async () => (await api('GET', '/api/state')).tasks.find(t => t.id === reviewed.id).review;
+  const reviewCompleted = async () => {
+    const review = await getReview();
+    return review?.status === 'complete' && review;
+  };
+  const firstReview = await waitFor(reviewCompleted, 15000, 'automatic review to finish');
+  ok(firstReview.verdict === 'fix' && firstReview.findings[0].file === 'src/codex.txt', 'automatically reviews after the agent finishes and surfaces a blocking finding');
+  ok(firstReview.usage.includes('60 cached'), 'shows reviewer cache usage when Codex reports it');
+  ok((await api('POST', `/api/tasks/${reviewed.id}/pr`, {}, true)).error.includes('confirm'), 'flagged changes require a fresh ready review or an explicit override');
+  await api('POST', `/api/tasks/${reviewed.id}/review`);
+  ok(await waitFor(async () => (await reviewCompleted())?.reused, 10000, 'reuse a completed review'), 'unchanged diffs reuse the report');
+  const reviewRuns = () => fs.readFileSync(reviewLog, 'utf8').trim().split('\n').map(JSON.parse);
+  const [invocation] = reviewRuns();
+  ok(reviewRuns().length === 1 && invocation.a.includes('read-only') && invocation.a.includes('--ephemeral')
+    && !invocation.cwd.includes('worktrees'), 'review runs outside the worktree in a separate read-only session and skips duplicate calls');
+  fs.writeFileSync(path.join(reviewed.path, 'src/codex.txt'), 'Resolved\n');
+  await api('POST', `/api/tasks/${reviewed.id}/review`);
+  const readyReview = await waitFor(reviewCompleted, 10000, 'review the revised change');
+  ok(readyReview.verdict === 'ready' && reviewRuns().length === 2, 'a new diff receives a new review');
+  fs.writeFileSync(path.join(reviewed.path, 'src/codex.txt'), 'Edited after review\n');
+  await api('POST', `/api/tasks/${reviewed.id}/pr`, {}, true);
+  ok((await getReview()).status === 'stale', 'a manual edit invalidates the ready review before pushing');
+  await api('POST', `/api/tasks/${reviewed.id}/pr`, { overrideReview: true });
+  ok(git(origin, 'show', `${reviewed.branch}:src/codex.txt`) === 'Edited after review', 'a deliberate override can push the latest changes');
 
   console.log('Delete');
   const creating = api('POST', '/api/tasks', { repoId: repo.id, prompt: 'Delete during setup', agent: 'claude' });

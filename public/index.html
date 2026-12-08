@@ -48,11 +48,26 @@
         </div>
         <div class="note hidden" id="tvNote"></div>
         <nav class="tabs">
+          <button class="tab" data-tab="review" id="reviewTabBtn">AI Review</button>
           <button class="tab active" data-tab="output">Output</button>
           <button class="tab" data-tab="changes">Changes <span id="changeCount" class="count"></span></button>
         </nav>
       </header>
 
+      <div class="tab-body hidden" id="reviewTab">
+        <section class="review" aria-labelledby="reviewTitle">
+          <h2 id="reviewTitle"></h2>
+          <p id="reviewSummary" role="status"></p>
+          <ul id="reviewFindings" class="review-findings"></ul>
+          <ul id="reviewUncertainties" class="review-findings"></ul>
+          <p class="hint hidden" id="reviewScope">Code review checks the diff. See Output for any tests the coding agent ran.</p>
+          <p class="hint hidden" id="reviewUsage"></p>
+          <div class="review-actions">
+            <button class="btn primary hidden" id="reviewFix">Ask agent to fix</button>
+            <button class="btn" id="reviewRun">Run AI review</button>
+          </div>
+        </section>
+      </div>
       <div class="tab-body" id="outputTab">
         <div class="log" id="log"></div>
         <form class="followup" id="followupForm">
@@ -85,6 +100,8 @@
     </fieldset>
     <label class="check"><input type="checkbox" id="tfAuto"> Full auto: let the agent run any command without asking
       <span class="hint block">Off: Claude Code can edit files but not run commands; Codex runs commands inside a sandbox limited to the task folder.</span></label>
+    <label class="check"><input type="checkbox" id="tfReview"> Automatically review finished changes with Codex
+      <span class="hint block">Sends the task prompt and code diff to Codex for a separate review.</span></label>
     <div class="error" id="tfError"></div>
     <div class="dialog-actions">
       <button class="btn" value="cancel" formnovalidate>Cancel</button>
@@ -127,6 +144,7 @@
     <label>Title <input id="prTitle" required></label>
     <label>Description <textarea id="prBody" rows="6"></textarea></label>
     <label class="check"><input type="checkbox" id="prDraft" checked> Open as a draft</label>
+    <label class="check hidden" id="prOverrideLabel"><input type="checkbox" id="prOverride"> Push without a ready AI review</label>
     <div class="error" id="prError"></div>
     <div class="dialog-actions">
       <button class="btn" value="cancel" formnovalidate>Cancel</button>

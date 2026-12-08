@@ -92,9 +92,11 @@ function renderHeader() {
     <span>${esc(t.repoName)}</span><code>${esc(t.branch)}</code><span>from ${esc(t.base)}</span>
     <span>${statusText[t.status] || t.status}</span><span>${ago(t.createdAt)}</span>${t.fullAuto ? '<span class="badge">Full auto</span>' : ''}`;
   const running = t.status === 'running' || t.status === 'starting';
-  $('stopBtn').classList.toggle('hidden', !running);
+  const reviewing = t.review?.status === 'running';
+  $('stopBtn').classList.toggle('hidden', !running && !reviewing);
+  $('stopBtn').textContent = reviewing ? 'Stop AI review' : 'Stop';
   $('prBtn').textContent = t.prUrl ? 'Push new commits' : 'Push & open PR';
-  $('prBtn').disabled = running;
+  $('prBtn').disabled = running || reviewing;
   $('viewPrBtn').classList.toggle('hidden', !t.prUrl);
   if (t.prUrl) $('viewPrBtn').href = t.prUrl;
   const mac = S.platform === 'darwin';
@@ -103,19 +105,47 @@ function renderHeader() {
   $('tvNote').textContent = t.note || '';
   $('tvNote').classList.toggle('hidden', !t.note);
   $('changeCount').textContent = t.changedFiles ? t.changedFiles : '';
-  $('followupBtn').disabled = running;
+  $('followupBtn').disabled = running || reviewing;
   $('followupInput').placeholder = running ? 'The agent is working…' : 'Send a follow-up to the agent (⌘↵)';
+  renderReview(t, running);
 }
 function select(id) {
   selected = id; id ? localStorage.setItem('orch.selected', id) : localStorage.removeItem('orch.selected');
   renderSidebar(); renderMain();
-  if (id) { activeTab === 'output' ? loadLog(id) : loadDiff(); }
+  if (id && activeTab === 'output') loadLog(id);
+  if (id && activeTab === 'changes') loadDiff();
 }
 function showTab(tab) {
   activeTab = tab;
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   $('outputTab').classList.toggle('hidden', tab !== 'output');
   $('changesTab').classList.toggle('hidden', tab !== 'changes');
+  $('reviewTab').classList.toggle('hidden', tab !== 'review');
+}
+
+function renderReview(task, running) {
+  const review = task.review;
+  const complete = review?.status === 'complete';
+  const reviewing = review?.status === 'running';
+  const titles = { fix: 'AI recommends fixes', uncertain: 'Some changes need a closer look', ready: 'No blocking issues found' };
+  $('reviewTitle').textContent = complete ? titles[review.verdict]
+    : reviewing ? 'AI review in progress' : review ? 'AI review needs attention' : 'Review this change with AI';
+  $('reviewSummary').textContent = review?.summary || (reviewing
+    ? 'Codex is checking the diff against your request.'
+    : 'Codex reviews the task prompt and code diff in a separate session.');
+  $('reviewFindings').innerHTML = (review?.findings || []).map(f =>
+    `<li><strong>${f.impact === 'fix' ? 'Fix before pushing' : 'Consider'}</strong><br>${esc(f.problem)}<br><code>${esc(f.file)}</code></li>`
+  ).join('');
+  $('reviewUncertainties').innerHTML = (review?.uncertainties || []).map(issue => `<li>${esc(issue)}</li>`).join('');
+  $('reviewScope').classList.toggle('hidden', !complete);
+  $('reviewUsage').textContent = review?.reused ? 'The diff is unchanged. Orchestrator reused this review.' : review?.usage || '';
+  $('reviewUsage').classList.toggle('hidden', !$('reviewUsage').textContent);
+  $('reviewFix').classList.toggle('hidden', !complete || review.verdict !== 'fix');
+  $('reviewFix').disabled = running || reviewing;
+  $('reviewRun').disabled = running || reviewing || !S.tools.codex;
+  $('reviewRun').textContent = S.tools.codex ? 'Run AI review' : 'Install Codex to review';
+  $('reviewTabBtn').textContent = reviewing ? 'AI Review …' : review?.verdict === 'fix' ? 'AI Review •' : 'AI Review';
+  $('prOverrideLabel').classList.toggle('hidden', !(task.autoReview || review) || review?.verdict === 'ready');
 }
 
 // ---------- output ----------
@@ -203,6 +233,8 @@ async function openTaskDialog(repoId) {
   $('tfPrompt').value = ''; $('tfTitle').value = ''; $('tfError').textContent = '';
   $('tfClaude').disabled = !S.tools.claude; $('tfCodex').disabled = !S.tools.codex;
   $('tfClaude').checked = !!S.tools.claude; $('tfCodex').checked = !S.tools.claude && !!S.tools.codex;
+  $('tfReview').disabled = !S.tools.codex;
+  loadReviewPreference();
   await loadBranches();
   $('taskDialog').showModal(); $('tfPrompt').focus();
 }
@@ -215,16 +247,21 @@ async function loadBranches() {
     $('tfBase').innerHTML = list.map(b => `<option ${b === defaultBranch ? 'selected' : ''}>${esc(b)}</option>`).join('');
   } catch (e) { $('tfError').textContent = e.message; }
 }
+function loadReviewPreference() {
+  $('tfReview').checked = !!S.tools.codex && localStorage.getItem(`orch.review.${$('tfRepo').value}`) === 'on';
+}
 dialogSubmit($('taskDialog'), $('taskForm'), async () => {
   const agents = [$('tfClaude').checked && 'claude', $('tfCodex').checked && 'codex'].filter(Boolean);
   if (!agents.length) throw new Error('Pick at least one agent.');
   localStorage.setItem('orch.repo', $('tfRepo').value);
+  const autoReview = $('tfReview').checked;
+  localStorage.setItem(`orch.review.${$('tfRepo').value}`, autoReview ? 'on' : 'off');
   const { tasks } = await api('POST', '/api/tasks', {
     repoId: $('tfRepo').value, prompt: $('tfPrompt').value, title: $('tfTitle').value,
-    base: $('tfBase').value, agents, fullAuto: $('tfAuto').checked,
+    base: $('tfBase').value, agents, fullAuto: $('tfAuto').checked, autoReview,
   });
   for (const t of tasks) if (!S.tasks.find(x => x.id === t.id)) S.tasks.unshift(t);
-  if (tasks.length) { activeTab = 'output'; select(tasks[0].id); }
+  if (tasks.length) { activeTab = autoReview ? 'review' : 'output'; select(tasks[0].id); }
 });
 
 // Add repository
@@ -262,6 +299,7 @@ dialogSubmit($('repoDialog'), $('repoForm'), async () => {
 $('prBtn').addEventListener('click', () => {
   const t = S.tasks.find(x => x.id === selected); if (!t) return;
   $('prError').textContent = '';
+  $('prOverride').checked = false;
   if (t.prUrl) {
     $('prHint').textContent = 'Commits any new changes and pushes them to the open pull request.';
     $('prTitle').value = t.title; $('prBody').closest('label').classList.add('hidden'); $('prDraft').closest('label').classList.add('hidden');
@@ -276,7 +314,10 @@ $('prBtn').addEventListener('click', () => {
   $('prDialog').showModal();
 });
 dialogSubmit($('prDialog'), $('prForm'), async () => {
-  const t = await api('POST', `/api/tasks/${selected}/pr`, { title: $('prTitle').value, body: $('prBody').value, draft: $('prDraft').checked });
+  const t = await api('POST', `/api/tasks/${selected}/pr`, {
+    title: $('prTitle').value, body: $('prBody').value, draft: $('prDraft').checked,
+    overrideReview: !$('prOverrideLabel').classList.contains('hidden') && $('prOverride').checked,
+  });
   const i = S.tasks.findIndex(x => x.id === t.id); if (i >= 0) S.tasks[i] = t;
   renderHeader();
 });
@@ -286,6 +327,7 @@ $('newTaskBtn').addEventListener('click', () => openTaskDialog());
 $('addRepoBtn').addEventListener('click', openRepoDialog);
 $('emptyAddRepo').addEventListener('click', () => S.repos.length ? openTaskDialog() : openRepoDialog());
 $('tfRepo').addEventListener('change', loadBranches);
+$('tfRepo').addEventListener('change', loadReviewPreference);
 $('repoList').addEventListener('click', async e => {
   const nt = e.target.closest('[data-newtask]'); if (nt) return openTaskDialog(nt.dataset.newtask);
   const rr = e.target.closest('[data-rmrepo]');
@@ -298,8 +340,35 @@ $('repoList').addEventListener('click', async e => {
   const ti = e.target.closest('[data-task]'); if (ti) select(ti.dataset.task);
 });
 document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => {
-  showTab(b.dataset.tab); if (b.dataset.tab === 'changes') loadDiff(); else loadLog(selected);
+  showTab(b.dataset.tab);
+  if (b.dataset.tab === 'changes') loadDiff();
+  if (b.dataset.tab === 'output') loadLog(selected);
 }));
+$('reviewRun').addEventListener('click', async () => {
+  const id = selected;
+  const previous = S.tasks.find(task => task.id === id)?.review;
+  $('reviewRun').disabled = true;
+  try {
+    const task = await api('POST', `/api/tasks/${id}/review`);
+    const i = S.tasks.findIndex(x => x.id === id);
+    if (i >= 0 && S.tasks[i].review === previous) S.tasks[i] = task;
+    if (id === selected) renderHeader();
+  } catch (e) {
+    if (id === selected) { renderHeader(); alertNote(e.message); }
+  }
+});
+$('reviewFix').addEventListener('click', () => {
+  const review = S.tasks.find(x => x.id === selected)?.review;
+  if (review?.verdict !== 'fix') return;
+  const fixes = review.findings.filter(f => f.impact === 'fix').map(f => `- ${f.file}: ${f.problem}`);
+  $('followupInput').value = [
+    'Check whether these review findings apply. Fix the ones you verify within the original task scope and report what you tested.',
+    ...fixes,
+  ].join('\n');
+  showTab('output');
+  loadLog(selected);
+  $('followupInput').focus();
+});
 $('refreshDiff').addEventListener('click', loadDiff);
 $('stopBtn').addEventListener('click', () => api('POST', `/api/tasks/${selected}/stop`).catch(e => alertNote(e.message)));
 $('openFolderBtn').addEventListener('click', () => api('POST', `/api/tasks/${selected}/open`, {}).catch(e => alertNote(e.message)));
@@ -336,4 +405,9 @@ document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.ke
 function alertNote(msg) { $('tvNote').textContent = msg; $('tvNote').classList.remove('hidden'); }
 setInterval(() => { if (selected) renderHeader(); }, 30000);
 
-load().then(() => { connect(); if (selected) { activeTab = 'output'; loadLog(selected); } });
+load().then(() => {
+  connect();
+  const task = S.tasks.find(t => t.id === selected);
+  if (task?.autoReview || task?.review) showTab('review');
+  if (selected) loadLog(selected);
+});
