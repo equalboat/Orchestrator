@@ -11,7 +11,11 @@ Each task gets its own git worktree and branch, so agents never touch your main 
 - Push the branch and open a pull request (draft by default). Push again to update it.
 - Delete a task to remove its folder (and, if you like, its local branch).
 
-It uses your existing `claude`, `codex` and `gh` logins. No API keys. Nothing leaves your Mac except the git pushes and PRs you start.
+It uses your existing `claude`, `codex` and `gh` logins. The app runs locally, but hosted coding agents send prompts, selected code and tool results to their configured providers. Git pushes, PRs and agent network activity may also transmit data. Worktrees are not security sandboxes; avoid sensitive data and credentials.
+
+## Proposed next direction
+
+See [provider routing and T3 evaluation](docs/provider-routing.md) for the DeepSeek/Qwen/Claude/Codex policy, current hook inventory, validation loop and upstream T3 trial. `t3.json` provides worktree and test settings for this repository when opened in T3. Model routing is proposed, not implemented in this app.
 
 ## Setup (once per Mac)
 
