@@ -1,0 +1,89 @@
+{
+  "id": "TW-DEMO-101",
+  "title": "Round pro-rata conversion basis half-up",
+  "body": "Synthetic planning-math fixture. The conversion basis helper currently floors fractional cents.",
+  "acceptanceCriteria": [
+    "For non-negative integer cents, return the pro-rata basis portion of a conversion rounded half-up to the nearest whole cent.",
+    "Return 0 when yearEndTotalCents is 0.",
+    "Keep existing exact-cent and validation behavior unchanged."
+  ],
+  "suggestedBranch": "harness/tw-demo-101-pro-rata-rounding",
+  "expectedFile": "tests/expected/pro-rata-basis-cases.json",
+  "requiredChecks": [
+    {
+      "name": "roth-regression",
+      "command": ["node", "tests/roth-regression.test.js"],
+      "successIncludes": [
+        "ok - half cent rounds up",
+        "ok - below half rounds down",
+        "ok - zero year-end total returns zero",
+        "ok - multi-cent fraction rounds up",
+        "ok - exact cent result is unchanged",
+        "passed 5 synthetic oracle cases"
+      ]
+    },
+    {
+      "name": "roth-neighbor",
+      "command": ["node", "tests/roth-neighbor.test.js"],
+      "successIncludes": ["neighbor checks passed"]
+    },
+    {
+      "name": "trusted-pro-rata-oracle",
+      "kind": "trusted-oracle",
+      "moduleFile": "src/roth.js",
+      "exportName": "taxableConversionBasisCents",
+      "casesFile": "tests/expected/pro-rata-basis-cases.json",
+      "randomProperty": "halfUpProRata",
+      "randomCases": 24
+    }
+  ],
+  "syntheticInputs": [
+    {
+      "name": "half cent rounds up",
+      "input": { "conversionCents": 1, "yearEndBasisCents": 1, "yearEndTotalCents": 2 }
+    },
+    {
+      "name": "below half rounds down",
+      "input": { "conversionCents": 1, "yearEndBasisCents": 1, "yearEndTotalCents": 3 }
+    },
+    {
+      "name": "zero year-end total returns zero",
+      "input": { "conversionCents": 123456, "yearEndBasisCents": 50000, "yearEndTotalCents": 0 }
+    },
+    {
+      "name": "multi-cent fraction rounds up",
+      "input": { "conversionCents": 100003, "yearEndBasisCents": 12345, "yearEndTotalCents": 54321 }
+    },
+    {
+      "name": "exact cent result is unchanged",
+      "input": { "conversionCents": 250000, "yearEndBasisCents": 100000, "yearEndTotalCents": 500000 }
+    }
+  ],
+  "validationInputs": [
+    {
+      "name": "negative conversion is rejected",
+      "input": { "conversionCents": -1, "yearEndBasisCents": 1, "yearEndTotalCents": 2 },
+      "expectedError": "TypeError"
+    },
+    {
+      "name": "negative basis is rejected",
+      "input": { "conversionCents": 1, "yearEndBasisCents": -1, "yearEndTotalCents": 2 },
+      "expectedError": "TypeError"
+    },
+    {
+      "name": "fractional cents are rejected",
+      "input": { "conversionCents": 1, "yearEndBasisCents": 1, "yearEndTotalCents": 2.5 },
+      "expectedError": "TypeError"
+    },
+    {
+      "name": "unsafe integer cents are rejected",
+      "input": { "conversionCents": 9007199254740992, "yearEndBasisCents": 1, "yearEndTotalCents": 2 },
+      "expectedError": "TypeError"
+    },
+    {
+      "name": "string cents are rejected",
+      "input": { "conversionCents": "1", "yearEndBasisCents": 1, "yearEndTotalCents": 2 },
+      "expectedError": "TypeError"
+    }
+  ]
+}

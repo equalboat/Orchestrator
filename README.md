@@ -217,6 +217,7 @@ node test/ui-test.js "$PWD"
 - `server.js` — HTTP API, task/worktree lifecycle, OpenCode + native adapters, Tailscale remote gate
 - `model-catalog.js` — model list, reasoning variants, starter routing table
 - `provider-settings.js` — provider labels, descriptions, and the shaped settings response
+- `harness/` — first local, dry-run Twillor workflow slice; see [`harness/README.md`](harness/README.md)
 - `public/` — the web UI (task dialog, Model routing dialog, remote link dialog)
 - `mac/main.swift` — small Mac app shell
 - `build-app.sh` — builds the app bundle (includes `model-catalog.js` and `provider-settings.js`)
