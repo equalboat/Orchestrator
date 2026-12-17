@@ -1,0 +1,10 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "defaultThreadEnvMode": "worktree",
+  "scripts": [
+    {
+      "name": "Run orchestrator tests",
+      "command": "node test/run-tests.js"
+    }
+  ]
+}

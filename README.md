@@ -16,7 +16,9 @@ so agents never touch your main checkout or each other. Choose a **task type**, 
   repos, tasks, and routing table.
 
 It uses your existing OpenCode logins and `gh` login. No API keys live in this repo or in
-Orchestrator's own state.
+Orchestrator's own state. The app runs locally, but hosted coding agents send prompts, selected
+code and tool results to their configured providers. Git pushes, PRs and agent network activity
+may also transmit data. Worktrees are not security sandboxes; avoid sensitive data and credentials.
 
 ## Model routing
 
@@ -122,6 +124,13 @@ Output; pick a different model and start a new task.
 The old native Claude Code and Codex paths are still supported for existing tasks and the legacy
 `agents: ["claude", "codex"]` API. They are not shown in the new task dialog; every new task uses
 OpenCode so routing is consistent.
+
+## Proposed next direction
+
+See [provider routing and T3 evaluation](docs/provider-routing.md) for the original T3 evaluation,
+cost-aware routing proposal and hook inventory. `t3.json` adds worktree and test settings for this
+repository when opened in T3. Orchestrator now implements local model routing; T3 is an upstream
+evaluation, not a dependency of this app.
 
 ## Setup (once per Mac)
 
