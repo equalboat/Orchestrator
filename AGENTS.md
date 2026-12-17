@@ -1,3 +1,3 @@
 # Agent Guidelines
 
-Keep each PR focused on one outcome. Aim for under 300 changed lines of handwritten code. If you expect to go over, explain why and split only where each piece makes sense on its own. Don’t drop tests or add wrappers to meet the limit. Comment when the reason isn’t obvious, especially for math, rounding, and edge cases.
+Before writing code, check whether an existing project utility, standard-library feature, or installed dependency already solves the problem. Reuse it if it fits without an awkward workaround. Keep each PR focused on one outcome and aim for fewer than 300 changed lines of handwritten code. If you expect to go over, explain why and split only where each piece can stand on its own. Don’t drop tests, add unnecessary wrappers, or split files just to hit the number. Avoid speculative abstractions and unrequested docs. Add comments when the reason isn’t obvious, especially for math, rounding, or edge cases.
