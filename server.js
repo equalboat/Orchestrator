@@ -17,6 +17,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const { PROVIDERS, MODEL_CATALOG, DEFAULT_ROUTES, getModel } = require('./model-catalog');
+const { getProviderMeta, shapeProviderSettings } = require('./provider-settings');
 
 // ---------- settings ----------
 const HOME = os.homedir();
@@ -729,6 +730,218 @@ async function connectTailscale() {
   });
 }
 
+// ---------- provider connections (through OpenCode) ----------
+function cleanCliMessage(message) {
+  return String(message || '').replace(/\x1b\[[0-9;]*m/g, '').replace(/\s+/g, ' ').trim().slice(0, 600);
+}
+
+let opencodeServicePromise = null;
+
+function openCodeServiceHeaders() {
+  let password = process.env.OPENCODE_PASSWORD || '';
+  if (!password) {
+    try {
+      const configDir = process.env.XDG_CONFIG_HOME || path.join(HOME, '.config');
+      password = JSON.parse(fs.readFileSync(path.join(configDir, 'opencode', 'service.json'), 'utf8')).password || '';
+    } catch {}
+  }
+  return password
+    ? { Authorization: 'Basic ' + Buffer.from('opencode:' + password).toString('base64') }
+    : {};
+}
+
+async function discoverOpenCodeService() {
+  if (process.env.ORCH_OPENCODE_API_URL) {
+    const override = new URL(process.env.ORCH_OPENCODE_API_URL);
+    const password = process.env.ORCH_OPENCODE_API_PASSWORD || '';
+    return {
+      url: override.origin,
+      headers: password ? { Authorization: 'Basic ' + Buffer.from('opencode:' + password).toString('base64') } : {},
+    };
+  }
+  const readStatus = async () => {
+    try {
+      const out = await run('opencode', ['service', 'status'], { timeout: 15000 });
+      const urls = out.split(/\r?\n/).map(x => x.trim()).filter(x => /^https?:\/\//.test(x));
+      const found = urls[urls.length - 1];
+      if (!found) return '';
+      const parsed = new URL(found);
+      if (parsed.protocol !== 'http:' || !['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsed.hostname)) return '';
+      return parsed.origin;
+    } catch { return ''; }
+  };
+  let url = await readStatus();
+  if (!url) {
+    // A harmless read auto-starts the OpenCode background service. No secrets
+    // are placed in this subprocess's arguments.
+    await run('opencode', ['api', 'GET', '/api/integration'], { timeout: 30000 });
+    url = await readStatus();
+  }
+  if (!url) throw new Error('Could not find the OpenCode local service.');
+  return { url, headers: openCodeServiceHeaders() };
+}
+
+function getOpenCodeService() {
+  if (!opencodeServicePromise) {
+    opencodeServicePromise = discoverOpenCodeService();
+    opencodeServicePromise.catch(() => { opencodeServicePromise = null; });
+  }
+  return opencodeServicePromise;
+}
+
+async function opencodeApi(method, endpoint, payload) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const svc = await getOpenCodeService();
+    const headers = { ...svc.headers };
+    let body;
+    if (payload !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(payload); }
+    let res;
+    try { res = await fetch(svc.url + endpoint, { method, headers, body, signal: AbortSignal.timeout(30000) }); }
+    catch (e) {
+      opencodeServicePromise = null;
+      // Retry ambiguous network failures only for a read. A mutating request
+      // may already have been applied before the connection dropped.
+      if (attempt === 0 && method === 'GET' && !process.env.ORCH_OPENCODE_API_URL) continue;
+      if (e && e.name === 'TimeoutError') throw new Error('The OpenCode local service timed out.');
+      throw new Error('Could not reach the OpenCode local service: ' + cleanCliMessage(e.message));
+    }
+    const text = await res.text();
+    if (res.status === 401 && attempt === 0 && !process.env.ORCH_OPENCODE_API_URL) {
+      opencodeServicePromise = null;
+      continue;
+    }
+    if (!res.ok) {
+      let message = text.trim();
+      try {
+        const parsed = JSON.parse(text);
+        message = parsed.error && parsed.error.message || parsed.message || parsed.error || message;
+      } catch {}
+      throw new Error(cleanCliMessage(message) || `OpenCode API returned HTTP ${res.status}.`);
+    }
+    if (!text.trim()) return null;
+    try { return JSON.parse(text); }
+    catch { throw new Error('OpenCode returned an unreadable API response.'); }
+  }
+  throw new Error('OpenCode API request failed.');
+}
+
+async function listOpenCodeIntegrations() {
+  const result = await opencodeApi('GET', '/api/integration');
+  return Array.isArray(result && result.data) ? result.data : [];
+}
+
+async function getRawIntegration(id) {
+  return (await listOpenCodeIntegrations()).find(x => x.id === id) || null;
+}
+
+async function providerSettingsSnapshot() {
+  if (!which(BIN.opencode)) return { available: false, providers: shapeProviderSettings([]) };
+  return { available: true, providers: shapeProviderSettings(await listOpenCodeIntegrations()) };
+}
+
+function shellQuoteArg(value) {
+  return "'" + String(value).replace(/'/g, "'\\''") + "'";
+}
+
+function openClaudeSignInTerminal(remote) {
+  if (remote) throw new Error('Opening Terminal only works on the Orchestrator host Mac.');
+  if (process.platform !== 'darwin') throw new Error('Opening Terminal only works on a Mac.');
+  const claudeBin = which(BIN.claude) || 'claude';
+  const dir = path.join(DATA_DIR, 'terminal');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'claude-sign-in.command');
+  fs.writeFileSync(file, [
+    '#!/bin/bash',
+    `${shellQuoteArg(claudeBin)} auth login`,
+    'echo',
+    'echo "When Claude Code is signed in, return to Orchestrator and click Connect existing Claude Code login."',
+    'read -n 1 -s -r -p "Press any key to close this window."',
+    '',
+  ].join('\n'), { mode: 0o700 });
+  try { fs.chmodSync(file, 0o700); } catch {}
+  spawn('open', [file], { detached: true, stdio: 'ignore' }).unref();
+  return { ok: true };
+}
+
+async function providerApi(req, res, id, rest, remote) {
+  const meta = getProviderMeta(id);
+  if (!meta) return send(res, 404, { error: 'Provider not found.' });
+
+  if (req.method === 'POST' && rest === 'connect/key') {
+    const b = await readBody(req);
+    const key = String(b.key || '').trim();
+    if (!key) throw new Error('Paste an API key first.');
+    const raw = await getRawIntegration(id);
+    if (!raw || !(raw.methods || []).some(m => m.type === 'key')) {
+      throw new Error(`${meta.name} does not accept an API key through OpenCode.`);
+    }
+    try { await opencodeApi('POST', `/api/integration/${encodeURIComponent(id)}/connect/key`, { key }); }
+    catch (e) {
+      throw new Error(cleanCliMessage(e.message).split(key).join('[redacted]') || 'Could not save the API key.');
+    }
+    return send(res, 200, { ok: true, ...(await providerSettingsSnapshot()) });
+  }
+
+  if (req.method === 'POST' && rest === 'connect/oauth') {
+    const b = await readBody(req);
+    const raw = await getRawIntegration(id);
+    const method = (raw && raw.methods || []).find(m => m.type === 'oauth' && m.id === b.methodID);
+    if (!method) throw new Error('That sign-in option is not available for this provider.');
+    const started = await opencodeApi('POST', `/api/integration/${encodeURIComponent(id)}/connect/oauth`, { methodID: method.id });
+    return send(res, 200, { attempt: started && started.data });
+  }
+
+  const oa = rest.match(/^oauth\/([A-Za-z0-9_-]+)(\/complete)?$/);
+  if (oa) {
+    const attemptID = oa[1], complete = !!oa[2];
+    const endpoint = `/api/integration/${encodeURIComponent(id)}/connect/oauth/${encodeURIComponent(attemptID)}`;
+    if (req.method === 'GET' && !complete) {
+      const got = await opencodeApi('GET', endpoint);
+      return send(res, 200, got && got.data);
+    }
+    if (req.method === 'POST' && complete) {
+      const b = await readBody(req);
+      const code = String(b.code || '').trim();
+      if (!code) throw new Error('Paste the authorization code or redirect URL first.');
+      await opencodeApi('POST', endpoint + '/complete', { code });
+      return send(res, 200, { ok: true });
+    }
+    if (req.method === 'DELETE' && !complete) {
+      await opencodeApi('DELETE', endpoint);
+      return send(res, 200, { ok: true });
+    }
+  }
+
+  if (req.method === 'POST' && rest === 'connect/external') {
+    const b = await readBody(req);
+    const raw = await getRawIntegration(id);
+    const method = (raw && raw.methods || []).find(m => m.type === 'external' && m.id === b.methodID);
+    if (!method) throw new Error('That sign-in option is not available for this provider.');
+    const alreadyConnected = (raw.connections || []).some(c => c.type === 'credential' && c.method === 'external');
+    if (!alreadyConnected) {
+      await opencodeApi('POST', `/api/integration/${encodeURIComponent(id)}/connect/external`, { methodID: method.id });
+    }
+    return send(res, 200, { ok: true, alreadyConnected, ...(await providerSettingsSnapshot()) });
+  }
+
+  if (req.method === 'POST' && id === 'claude-agent' && rest === 'terminal-signin') {
+    return send(res, 200, openClaudeSignInTerminal(remote));
+  }
+
+  const cm = rest.match(/^connections\/([A-Za-z0-9_-]+)$/);
+  if (req.method === 'DELETE' && cm) {
+    const raw = await getRawIntegration(id);
+    const credentialID = cm[1];
+    if (!raw || !(raw.connections || []).some(c => c.type === 'credential' && c.id === credentialID)) {
+      throw new Error('That connection no longer exists. Refresh and try again.');
+    }
+    await opencodeApi('DELETE', `/api/credential/${encodeURIComponent(credentialID)}`);
+    return send(res, 200, { ok: true, ...(await providerSettingsSnapshot()) });
+  }
+
+  return send(res, 404, { error: 'Not found' });
+}
+
 // ---------- HTTP ----------
 function send(res, status, body, type = 'application/json') {
   res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
@@ -799,6 +1012,9 @@ async function handleRequest(req, res, remote = false) {
         cloneDir: CLONE_DIR, platform: process.platform, localClient: !remote, remote: remoteState(),
       });
     }
+    if (req.method === 'GET' && p === '/api/providers') return send(res, 200, await providerSettingsSnapshot());
+    const pm = p.match(/^\/api\/providers\/([a-z0-9-]+)\/(.+)$/);
+    if (pm) return await providerApi(req, res, pm[1], pm[2], remote);
     if (req.method === 'POST' && p === '/api/routes') {
       return send(res, 200, { routes: saveRoutes((await readBody(req)).routes) });
     }

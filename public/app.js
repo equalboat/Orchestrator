@@ -436,6 +436,363 @@ dialogSubmit($('routingDialog'), $('routingForm'), async () => {
   S.routes = saved;
 });
 
+// Provider settings (credentials live in OpenCode)
+let providerState = { available: false, providers: [] };
+let selectedProviderId = null;
+let providerAttempt = null;
+let providerPollTimer = null;
+let providerBusy = false;
+let settingsGeneration = 0;
+
+function setSettingsMessage(text = '', kind = 'info') {
+  $('settingsError').textContent = kind === 'error' ? text : '';
+  $('settingsNotice').textContent = kind === 'error' ? '' : text;
+  $('settingsNotice').classList.toggle('ok', kind === 'ok');
+}
+function selectedProvider() {
+  return (providerState.providers || []).find(p => p.id === selectedProviderId) || null;
+}
+function setProviderSnapshot(data) {
+  providerState = {
+    available: !!(data && data.available),
+    providers: (data && data.providers) || [],
+  };
+  if (!selectedProviderId || !providerState.providers.some(p => p.id === selectedProviderId)) {
+    const saved = localStorage.getItem('orch.provider');
+    selectedProviderId = providerState.providers.some(p => p.id === saved)
+      ? saved : ((providerState.providers[0] || {}).id || null);
+  }
+  renderProviderNav();
+  renderProviderPanel();
+}
+function providerConnectionLabel(c) {
+  return c.method === 'key' ? 'API key'
+    : c.method === 'external' ? 'External sign-in'
+    : c.method === 'oauth' ? 'Sign-in'
+    : c.method === 'env' ? 'Environment variable' : c.method || 'Credential';
+}
+function providerConnectionNeedsAuth(c) {
+  return !!(c && c.status && c.status.status === 'needs_auth');
+}
+function renderProviderNav() {
+  if (!providerState.providers.length) { $('providerNav').innerHTML = ''; return; }
+  $('providerNav').innerHTML = providerState.providers.map(p => {
+    const n = p.connections.length;
+    const pending = providerAttempt && providerAttempt.providerId === p.id && providerAttempt.status === 'pending';
+    const needsAuth = p.connections.some(providerConnectionNeedsAuth);
+    const stateText = pending ? 'Sign-in in progress…' : needsAuth ? 'Needs sign-in' : n ? (n === 1 ? 'Connected' : `${n} connections`) : 'Not connected';
+    const stateClass = pending ? '' : needsAuth ? 'warning' : n ? 'connected' : '';
+    return `<button type="button" class="provider-tab ${p.id === selectedProviderId ? 'active' : ''}"
+      data-provider="${esc(p.id)}" aria-pressed="${p.id === selectedProviderId ? 'true' : 'false'}">
+      <span class="provider-mark">${esc(p.short)}</span>
+      <span class="tab-text"><span class="tab-name">${esc(p.name)}</span>
+      <span class="tab-status ${stateClass}">${esc(stateText)}</span></span>
+    </button>`;
+  }).join('');
+}
+function providerOAuthHtml(p) {
+  const a = providerAttempt;
+  if (!a || a.providerId !== p.id) return '';
+  if (a.status === 'failed' || a.status === 'expired') {
+    return `<div class="oauth-box"><h5>Sign-in did not complete</h5>
+      <div class="error">${esc(a.error || (a.status === 'expired' ? 'The sign-in request expired.' : 'Sign-in failed.'))}</div>
+      <div class="provider-actions" style="margin-top:9px"><button type="button" class="btn small" data-provider-action="dismiss-oauth">Dismiss</button></div>
+    </div>`;
+  }
+  const instructions = a.instructions ? `<div class="oauth-instructions">${esc(a.instructions)}</div>` : '';
+  const notice = a.notice ? `<p class="hint">${esc(a.notice)}</p>` : '';
+  const pollWarning = a.pollError ? `<p class="hint">Could not check sign-in (${esc(a.pollError)}). Retrying…</p>` : '';
+  const url = a.url ? `<div class="oauth-url"><a href="${esc(a.url)}" target="_blank" rel="noopener">Open sign-in page ↗</a></div>` : '';
+  let codeForm = '';
+  if (a.mode === 'code' || a.paste) {
+    const label = a.mode === 'code' ? 'Authorization code or redirect URL' : 'Redirect URL from your browser (if automatic return fails)';
+    codeForm = `<form id="oauthCodeForm" class="oauth-code-form">
+      <label>${esc(label)}<input id="oauthCodeInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste here"></label>
+      <button class="btn small primary" type="submit">${a.mode === 'code' ? 'Complete sign-in' : 'Submit redirect URL'}</button>
+    </form>`;
+  }
+  return `<div class="oauth-box"><h5>Complete sign-in with ${esc(p.name)}</h5>
+    <p class="hint">Finish the sign-in on the provider page. This panel checks automatically.</p>
+    ${instructions}${notice}${pollWarning}${url}${codeForm}
+    <div class="provider-actions" style="margin-top:9px"><button type="button" class="btn small" data-provider-action="cancel-oauth">Cancel sign-in</button></div>
+  </div>`;
+}
+function renderProviderPanel() {
+  const panel = $('providerPanel');
+  if (!providerState.available) {
+    panel.innerHTML = '<div class="settings-empty">OpenCode CLI was not found on this Mac. Install it, then reopen Settings.</div>';
+    return;
+  }
+  const p = selectedProvider();
+  if (!p) { panel.innerHTML = '<div class="settings-empty">No providers are available.</div>'; return; }
+  const connected = p.connections.length > 0;
+  const needsAuth = p.connections.some(providerConnectionNeedsAuth);
+  const docs = p.docsUrl ? `<a class="provider-doc-link" href="${esc(p.docsUrl)}" target="_blank" rel="noopener">${esc(p.docsLabel || 'Open provider page')} ↗</a>` : '';
+  const connections = connected ? `<div class="connection-list">${p.connections.map(c => {
+    const status = providerConnectionNeedsAuth(c)
+      ? `<div class="conn-status">${esc(c.status.message || 'Sign in again')}${c.status.url ? ` <a href="${esc(c.status.url)}" target="_blank" rel="noopener">Open ↗</a>` : ''}</div>`
+      : '';
+    const disconnect = c.type === 'credential'
+      ? `<button type="button" class="btn small danger-text" data-provider-action="disconnect"
+          data-credential="${esc(c.id)}" data-credential-label="${esc(c.label)}">Disconnect</button>`
+      : '';
+    return `<div class="connection-row">
+      <div><div class="conn-label">${esc(c.label)}</div><div class="conn-method">${esc(providerConnectionLabel(c))}</div>${status}</div>${disconnect}
+    </div>`;
+  }).join('')}</div>` : '<div class="connection-empty">No accounts connected yet.</div>';
+
+  let methods = '';
+  p.oauth.forEach(m => {
+    methods += `<div class="provider-method"><h5>${esc(m.label)}</h5>
+      <p class="hint">Open the provider’s sign-in page and authorize this Mac. The browser will return here when it is done.</p>
+      <div class="provider-actions"><button type="button" class="btn small primary" data-provider-action="start-oauth" data-method="${esc(m.id)}">${esc(m.label)}</button></div>
+    </div>`;
+  });
+  p.external.forEach(m => {
+    methods += `<div class="provider-method"><h5>Claude Code login</h5>
+      <p class="hint">Uses the Claude Code login already installed on this Mac. If you are not signed in, open Terminal and run <code>claude auth login</code>, then connect the existing login here.</p>
+      <div class="provider-actions">
+        <button type="button" class="btn small primary" data-provider-action="connect-external" data-method="${esc(m.id)}">Connect existing Claude Code login</button>
+        ${S.localClient !== false ? '<button type="button" class="btn small" data-provider-action="terminal-signin">Open Terminal sign-in</button>' : ''}
+      </div>
+    </div>`;
+  });
+  if (p.key) {
+    methods += `<div class="provider-method"><h5>${esc(p.key.label)}</h5>
+      <p class="hint">The key is stored by OpenCode and is never shown again here.</p>
+      <form id="providerKeyForm" class="provider-key-form" autocomplete="off">
+        <label>${esc(p.key.label)}<input id="providerKeyInput" type="password" autocomplete="new-password"
+          autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Paste your API key"></label>
+        <button class="btn small primary" type="submit">Save key</button>
+      </form>
+    </div>`;
+  }
+  if (!methods) methods = '<p class="hint">OpenCode has no addable sign-in methods for this provider.</p>';
+
+  const badgeText = connected ? (needsAuth ? 'Needs sign-in' : 'Connected') : 'Not connected';
+  const badgeClass = connected && !needsAuth ? 'connected' : needsAuth ? 'warning' : '';
+  panel.innerHTML = `<div class="provider-head">
+      <div><h2>${esc(p.name)}</h2><p class="hint">${esc(p.description)} ${docs}</p></div>
+      <span class="badge provider-badge ${badgeClass}">${badgeText}</span>
+    </div>
+    <section class="provider-section"><h4>Connected accounts</h4>${connections}</section>
+    <section class="provider-section"><h4>Add a connection</h4>${methods}${providerOAuthHtml(p)}</section>`;
+}
+function stopProviderPoll() {
+  if (providerPollTimer) { clearTimeout(providerPollTimer); providerPollTimer = null; }
+}
+function scheduleProviderPoll(delay = 900) {
+  stopProviderPoll();
+  providerPollTimer = setTimeout(pollProviderAttempt, delay);
+}
+async function pollProviderAttempt() {
+  providerPollTimer = null;
+  const a = providerAttempt;
+  if (!a || a.status !== 'pending' || !$('settingsDialog').open) return;
+  try {
+    const status = await api('GET', `/api/providers/${encodeURIComponent(a.providerId)}/oauth/${encodeURIComponent(a.attemptID)}`);
+    if (providerAttempt !== a) return;
+    if (!status) throw new Error('No status returned by OpenCode.');
+    a.pollErrors = 0; a.pollError = '';
+    if (status.status === 'pending') { scheduleProviderPoll(1200); return; }
+    if (status.status === 'complete') {
+      providerAttempt = null;
+      if (await refreshProviderSettings()) {
+        const p = providerState.providers.find(x => x.id === a.providerId);
+        setSettingsMessage(`Signed in to ${p ? p.name : a.providerId}.`, 'ok');
+      }
+      return;
+    }
+    a.status = status.status === 'expired' ? 'expired' : 'failed';
+    a.error = status.status === 'expired' ? 'The sign-in request expired. Start again.' : (status.message || 'Sign-in failed.');
+    renderProviderNav();
+    renderProviderPanel();
+  } catch (e) {
+    if (providerAttempt !== a) return;
+    a.pollErrors = (a.pollErrors || 0) + 1;
+    a.pollError = e.message || 'Could not check the sign-in status.';
+    if (a.pollErrors >= 3) { a.status = 'failed'; a.error = a.pollError; a.pollError = ''; }
+    else scheduleProviderPoll(3000);
+    renderProviderNav(); renderProviderPanel();
+  }
+}
+async function refreshProviderSettings() {
+  try {
+    setProviderSnapshot(await api('GET', '/api/providers'));
+    return true;
+  } catch (e) {
+    setSettingsMessage(e.message || 'Could not load provider settings.', 'error');
+    return false;
+  }
+}
+async function cancelProviderAttempt() {
+  const a = providerAttempt;
+  if (!a) return;
+  stopProviderPoll();
+  try {
+    await api('DELETE', `/api/providers/${encodeURIComponent(a.providerId)}/oauth/${encodeURIComponent(a.attemptID)}`);
+  } catch (e) {
+    if (a.status === 'pending') {
+      if (providerAttempt === a) scheduleProviderPoll(1500);
+      throw e;
+    }
+    // A previously reported failed/expired attempt may already be gone; that
+    // is fine for dismissal. A healthy attempt cleanup is awaited and errors
+    // are surfaced so the UI never claims a still-live attempt was canceled.
+  }
+  if (providerAttempt === a) providerAttempt = null;
+}
+async function runProviderAction(fn) {
+  if (providerBusy) return;
+  providerBusy = true;
+  try { await fn(); }
+  catch (e) { setSettingsMessage(e.message || 'Something went wrong.', 'error'); }
+  finally { providerBusy = false; }
+}
+async function openSettingsDialog() {
+  settingsGeneration++;
+  setSettingsMessage('');
+  $('settingsDialog').showModal();
+  $('providerPanel').innerHTML = '<div class="settings-empty">Loading provider settings…</div>';
+  await refreshProviderSettings();
+}
+$('settingsBtn').addEventListener('click', openSettingsDialog);
+function closeSettingsDialog() {
+  if (!providerAttempt) {
+    $('settingsDialog').close();
+    return;
+  }
+  runProviderAction(async () => {
+    await cancelProviderAttempt();
+    if ($('settingsDialog').open) $('settingsDialog').close();
+  });
+}
+$('settingsClose').addEventListener('click', closeSettingsDialog);
+$('settingsDialog').addEventListener('cancel', e => {
+  if (providerAttempt) {
+    e.preventDefault();
+    closeSettingsDialog();
+  }
+});
+$('settingsDialog').addEventListener('close', () => {
+  settingsGeneration++;
+  const a = providerAttempt;
+  providerAttempt = null;
+  stopProviderPoll();
+  if (a) {
+    api('DELETE', `/api/providers/${encodeURIComponent(a.providerId)}/oauth/${encodeURIComponent(a.attemptID)}`).catch(() => {});
+  }
+  setSettingsMessage('');
+});
+$('settingsRefresh').addEventListener('click', () => runProviderAction(async () => {
+  setSettingsMessage('Refreshing provider status…', 'info');
+  await refreshProviderSettings();
+  setSettingsMessage('Provider status refreshed.', 'ok');
+}));
+$('providerNav').addEventListener('click', e => {
+  const b = e.target.closest('[data-provider]'); if (!b) return;
+  selectedProviderId = b.dataset.provider;
+  localStorage.setItem('orch.provider', selectedProviderId);
+  setSettingsMessage('');
+  renderProviderNav(); renderProviderPanel();
+});
+$('providerPanel').addEventListener('click', e => {
+  const b = e.target.closest('[data-provider-action]'); if (!b || !selectedProviderId) return;
+  const action = b.dataset.providerAction;
+  if (action === 'start-oauth') {
+    if (providerAttempt && providerAttempt.status === 'pending') {
+      const old = providerState.providers.find(p => p.id === providerAttempt.providerId);
+      setSettingsMessage(`Finish or cancel the ${old ? old.name : 'current'} sign-in first.`, 'error');
+      return;
+    }
+    const providerId = selectedProviderId, methodID = b.dataset.method, generation = settingsGeneration;
+    runProviderAction(async () => {
+      setSettingsMessage('Starting sign-in…', 'info');
+      const { attempt } = await api('POST', `/api/providers/${encodeURIComponent(providerId)}/connect/oauth`, { methodID });
+      if (!attempt || !attempt.attemptID) throw new Error('OpenCode did not return a sign-in attempt.');
+      if (generation !== settingsGeneration || !$('settingsDialog').open) {
+        await api('DELETE', `/api/providers/${encodeURIComponent(providerId)}/oauth/${encodeURIComponent(attempt.attemptID)}`);
+        return;
+      }
+      providerAttempt = { ...attempt, providerId, status: 'pending', error: '' };
+      setSettingsMessage('Sign-in started. Complete it on the provider page.', 'info');
+      renderProviderNav(); renderProviderPanel();
+      scheduleProviderPoll();
+    });
+  } else if (action === 'cancel-oauth' || action === 'dismiss-oauth') {
+    runProviderAction(async () => {
+      await cancelProviderAttempt();
+      setSettingsMessage(action === 'cancel-oauth' ? 'Sign-in canceled.' : '', 'info');
+      renderProviderNav(); renderProviderPanel();
+    });
+  } else if (action === 'connect-external') {
+    runProviderAction(async () => {
+      const res = await api('POST', `/api/providers/${encodeURIComponent(selectedProviderId)}/connect/external`, { methodID: b.dataset.method });
+      setProviderSnapshot(res);
+      const p = selectedProvider();
+      setSettingsMessage(res.alreadyConnected ? `${p ? p.name : 'The provider'} is already connected.` : `${p ? p.name : 'Provider'} connected.`, 'ok');
+    });
+  } else if (action === 'terminal-signin') {
+    runProviderAction(async () => {
+      await api('POST', `/api/providers/${encodeURIComponent(selectedProviderId)}/terminal-signin`, {});
+      setSettingsMessage('Terminal opened. Sign in there, then click “Connect existing Claude Code login”.', 'info');
+    });
+  } else if (action === 'disconnect') {
+    runProviderAction(async () => {
+      const p = selectedProvider();
+      const c = await confirmBox({
+        title: `Disconnect ${b.dataset.credentialLabel || 'this connection'}?`,
+        text: `This removes the saved credential from ${p ? p.name : 'the provider'} in OpenCode. You can add it again with a sign in or API key.`,
+        okLabel: 'Disconnect',
+      });
+      if (!c.ok) return;
+      const res = await api('DELETE', `/api/providers/${encodeURIComponent(selectedProviderId)}/connections/${encodeURIComponent(b.dataset.credential)}`);
+      setProviderSnapshot(res);
+      setSettingsMessage('Connection disconnected.', 'ok');
+    });
+  }
+});
+$('providerPanel').addEventListener('submit', e => {
+  if (e.target.id === 'providerKeyForm') {
+    e.preventDefault();
+    const input = $('providerKeyInput');
+    const key = input.value.trim();
+    if (!key) { setSettingsMessage('Paste an API key first.', 'error'); input.focus(); return; }
+    input.value = '';
+    const providerId = selectedProviderId;
+    runProviderAction(async () => {
+      const res = await api('POST', `/api/providers/${encodeURIComponent(providerId)}/connect/key`, { key });
+      setProviderSnapshot(res);
+      const p = providerState.providers.find(x => x.id === providerId);
+      setSettingsMessage(`API key saved for ${p ? p.name : 'provider'}.`, 'ok');
+    });
+  } else if (e.target.id === 'oauthCodeForm') {
+    e.preventDefault();
+    const input = $('oauthCodeInput');
+    const code = input.value.trim();
+    if (!providerAttempt || !code) { if (input) input.focus(); return; }
+    input.value = '';
+    const a = providerAttempt;
+    runProviderAction(async () => {
+      await api('POST', `/api/providers/${encodeURIComponent(a.providerId)}/oauth/${encodeURIComponent(a.attemptID)}/complete`, { code });
+      if (a.mode === 'code') {
+        if (providerAttempt === a) { stopProviderPoll(); providerAttempt = null; }
+        if (await refreshProviderSettings()) {
+          const p = providerState.providers.find(x => x.id === a.providerId);
+          setSettingsMessage(`Signed in to ${p ? p.name : a.providerId}.`, 'ok');
+        }
+      } else if (providerAttempt === a) {
+        // For an automatic attempt with `paste`, OpenCode settles the result
+        // through status polling rather than on the complete request.
+        a.pollErrors = 0; a.pollError = '';
+        setSettingsMessage('Checking sign-in…', 'info');
+        renderProviderPanel();
+        scheduleProviderPoll(500);
+      }
+    });
+  }
+});
+
 // Private remote access link (Tailscale)
 $('remoteBtn').addEventListener('click', () => {
   if (!S.remote || !S.remote.accessUrl) return;

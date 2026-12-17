@@ -17,11 +17,20 @@ fs.writeFileSync(path.join(repoDir, 'README.md'), '# webapp\n'); git(repoDir, 'a
 
 const env = { ...process.env, ORCH_HOME: path.join(T, 'home'), ORCH_CLAUDE_BIN: path.join(APP, 'test/fake-claude.js'),
   ORCH_OPENCODE_BIN: path.join(APP, 'test/fake-opencode.js'), ORCH_CODEX_BIN: path.join(APP, 'test/fake-codex.js'),
+  FAKE_OPENCODE_SETTINGS_FILE: path.join(T, 'opencode-settings.json'),
   ORCH_GH_BIN: path.join(APP, 'test/fake-gh.sh'), FAKE_GH_LOG: path.join(T, 'gh.log'), FAKE_DELAY: '2500',
   ORCH_NO_REMOTE: '1', OPENCODE_CONFIG: '',
   GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@e.com', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@e.com' };
 
 (async () => {
+  const opencodeMock = spawn(process.execPath, [path.join(APP, 'test/fake-opencode.js'), 'mock-service', env.FAKE_OPENCODE_SETTINGS_FILE], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const mockUrl = await new Promise((resolve, reject) => {
+    let b = '';
+    opencodeMock.stdout.on('data', d => { b += d; const m = b.match(/MOCK_OPENCODE_READY (\S+)/); if (m) resolve(m[1]); });
+    opencodeMock.once('exit', code => reject(new Error('mock OpenCode service exited ' + code)));
+  });
+  env.ORCH_OPENCODE_API_URL = mockUrl;
+  process.on('exit', () => { try { opencodeMock.kill('SIGTERM'); } catch {} });
   const srv = spawn(process.execPath, [path.join(APP, 'server.js')], { env, stdio: ['ignore', 'pipe', 'inherit'] });
   const base = await new Promise(r => { let b = ''; srv.stdout.on('data', d => { b += d; const m = b.match(/ORCH_READY (\S+)/); if (m) r(m[1]); }); });
   const html = await (await fetch(base)).text();
@@ -69,6 +78,50 @@ const env = { ...process.env, ORCH_HOME: path.join(T, 'home'), ORCH_CLAUDE_BIN: 
   ok(!$('emptyState').classList.contains('hidden') && $('emptyAddRepo').textContent === 'Add a repository', 'first launch shows the welcome screen');
   ok([...$('toolStatus').children].every(s => !s.classList.contains('missing')), 'shows OpenCode, Claude Code, Codex, GitHub CLI and git as found');
   ok($('remoteBtn').classList.contains('hidden'), 'remote link stays hidden when Tailscale access is off');
+
+  click($('settingsBtn'));
+  await until(() => $('providerNav').querySelectorAll('.provider-tab').length === 6, 'provider settings load');
+  ok($('settingsDialog').open && $('providerPanel').querySelector('h2').textContent === 'OpenAI', 'Settings opens on the OpenAI provider');
+  ok(!$('providerPanel').querySelector('.provider-badge').classList.contains('connected'), 'OpenAI starts not connected');
+  click($('providerNav').querySelector('[data-provider="deepseek"]'));
+  ok($('providerPanel').querySelector('h2').textContent === 'DeepSeek' && !!$('providerKeyInput'), 'selecting DeepSeek shows its API-key form');
+  $('providerKeyInput').value = 'sk-ui-test-key';
+  $('providerKeyForm').dispatchEvent(new w.SubmitEvent('submit', { bubbles: true, cancelable: true }));
+  await until(() => $('providerNav').querySelector('[data-provider="deepseek"] .tab-status').textContent.includes('Connected'), 'DeepSeek API key saved');
+  ok($('providerPanel').querySelector('.connection-row .conn-label').textContent === 'DeepSeek', 'the saved API key appears as a connection');
+  ok(!$('settingsDialog').innerHTML.includes('sk-ui-test-key'), 'the saved API key is not shown in the settings UI');
+
+  click($('providerNav').querySelector('[data-provider="openai"]'));
+  click($('providerPanel').querySelector('[data-provider-action="start-oauth"]'));
+  await until(() => !!$('providerPanel').querySelector('.oauth-box'), 'OpenAI sign-in panel');
+  ok($('providerPanel').querySelector('.oauth-box').textContent.includes('Complete sign-in with OpenAI') && !!$('providerPanel').querySelector('.oauth-url a'), 'starting OAuth shows the provider link and sign-in state');
+  ok(!!$('oauthCodeInput'), 'an automatic OAuth attempt shows the optional redirect-URL field');
+  $('oauthCodeInput').value = 'https://example.test/callback';
+  $('oauthCodeForm').dispatchEvent(new w.SubmitEvent('submit', { bubbles: true, cancelable: true }));
+  await until(() => $('providerNav').querySelector('[data-provider="openai"] .tab-status').textContent.includes('Connected'), 'OpenAI OAuth completed', 15000);
+  ok($('providerPanel').querySelector('.provider-badge').classList.contains('connected'), 'the completed OAuth attempt marks OpenAI connected');
+
+  click($('providerNav').querySelector('[data-provider="opencode"]'));
+  click($('providerPanel').querySelector('[data-provider-action="start-oauth"]'));
+  await until(() => !!$('providerPanel').querySelector('.oauth-box'), 'OpenCode sign-in panel');
+  click($('providerPanel').querySelector('[data-provider-action="cancel-oauth"]'));
+  await until(() => !$('providerPanel').querySelector('.oauth-box'), 'OpenCode sign-in canceled');
+  const afterCancel = JSON.parse(fs.readFileSync(env.FAKE_OPENCODE_SETTINGS_FILE, 'utf8'));
+  ok(Object.values(afterCancel.attempts).every(a => a.status !== 'pending') && $('settingsNotice').textContent.includes('Sign-in canceled'), 'canceling waits for OpenCode to remove its pending attempt');
+
+  click($('providerNav').querySelector('[data-provider="claude-agent"]'));
+  click($('providerPanel').querySelector('[data-provider-action="connect-external"]'));
+  await until(() => $('providerNav').querySelector('[data-provider="claude-agent"] .tab-status').textContent.includes('Connected'), 'Claude Code connected');
+  ok($('providerPanel').textContent.includes('External sign-in') && !!$('providerPanel').querySelector('[data-provider-action="terminal-signin"]'), 'Claude shows its login and local Terminal sign-in option');
+
+  click($('providerNav').querySelector('[data-provider="deepseek"]'));
+  click($('providerPanel').querySelector('[data-provider-action="disconnect"]'));
+  await until(() => $('confirmDialog').open, 'disconnect confirmation');
+  $('confirmDialog').close('ok');
+  await until(() => !$('providerNav').querySelector('[data-provider="deepseek"] .tab-status').textContent.includes('Connected'), 'DeepSeek disconnected');
+  ok($('providerPanel').textContent.includes('No accounts connected yet.'), 'disconnecting removes the connection from the panel');
+  click($('settingsClose'));
+  ok(!$('settingsDialog').open, 'Done closes Provider settings');
 
   click($('routingBtn'));
   ok($('routingDialog').open && $('routingRows').querySelectorAll('.route-row[data-i]').length >= 10, 'Model routing opens with the starter task types');
@@ -168,6 +221,7 @@ const env = { ...process.env, ORCH_HOME: path.join(T, 'home'), ORCH_CLAUDE_BIN: 
 
   ok(errors.length === 0, 'no script errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
   await new Promise(resolve => { srv.once('exit', resolve); srv.kill('SIGTERM'); });
+  opencodeMock.kill('SIGTERM');
   fs.rmSync(T, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   console.log(`\nUI: all ${n} checks passed.`);
   process.exit(0);

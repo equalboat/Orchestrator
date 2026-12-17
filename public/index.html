@@ -17,6 +17,7 @@
     <div id="toolStatus" class="tools"></div>
     <div id="repoList" class="repo-list"></div>
     <button class="btn ghost remote-link hidden" id="remoteBtn">Phone / remote link…</button>
+    <button class="btn ghost settings-link" id="settingsBtn">Settings…</button>
     <button class="btn ghost route-settings" id="routingBtn">Model routing…</button>
     <button class="btn ghost add-repo" id="addRepoBtn">+ Add repository</button>
   </aside>
@@ -113,6 +114,31 @@
          aria-label="Resize Model routing window" title="Drag to resize. Use Up/Down arrows. Double-click to reset."
          tabindex="0"></div>
   </form>
+</dialog>
+
+<!-- Provider settings -->
+<dialog id="settingsDialog">
+  <div class="settings-shell">
+    <header class="settings-head">
+      <div>
+        <h3>Provider settings</h3>
+        <p class="hint">Connect the accounts and API keys used by Model routing. OpenCode stores the credentials; Orchestrator never displays saved keys.</p>
+      </div>
+      <button class="btn small" type="button" id="settingsClose">Done</button>
+    </header>
+    <div class="settings-body">
+      <nav class="provider-nav" id="providerNav" aria-label="Model providers"></nav>
+      <section class="provider-panel" id="providerPanel" aria-live="polite"></section>
+    </div>
+    <footer class="settings-footer">
+      <div class="settings-messages">
+        <div class="error" id="settingsError"></div>
+        <div class="hint settings-notice" id="settingsNotice" role="status"></div>
+      </div>
+      <span class="spacer"></span>
+      <button class="btn small" type="button" id="settingsRefresh">Refresh status</button>
+    </footer>
+  </div>
 </dialog>
 
 <!-- Private remote link -->

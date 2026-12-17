@@ -25,6 +25,7 @@ swiftc -O mac/main.swift -o "$APP/Contents/MacOS/Orchestrator" -framework Cocoa 
 
 cp server.js "$APP/Contents/Resources/server/"
 cp model-catalog.js "$APP/Contents/Resources/server/"
+cp provider-settings.js "$APP/Contents/Resources/server/"
 cp -R public "$APP/Contents/Resources/server/public"
 printf '%s' "$NODE" > "$APP/Contents/Resources/node-path.txt"
 printf '%s' "$PATH" > "$APP/Contents/Resources/shell-path.txt"   # so the app finds opencode, claude, codex and gh like your Terminal does

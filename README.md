@@ -57,6 +57,34 @@ Low–Extra high, and DeepSeek offers None/Low/High/Max. The catalog lives in
 [`model-catalog.js`](./model-catalog.js) and is the single place to add models or adjust the
 starter routes.
 
+## Provider settings
+
+**Sidebar → Settings…** opens the provider connection page. It shows the account status for each
+supported provider and lets you add or remove a connection without editing config files:
+
+- **OpenAI** — sign in with ChatGPT, or add an OpenAI API key.
+- **Claude** — connect the Claude Code login installed on the Mac. If Claude Code is not signed in,
+  the page can open Terminal with `claude auth login`; return and connect the existing login.
+- **Google Gemini**, **DeepSeek**, **OpenCode Go** — add an API key.
+- **OpenCode** — sign in with your OpenCode account, or add an OpenCode API key.
+
+Sign-in uses OpenCode's integration flow: clicking a sign-in button opens an authorization attempt
+and the page polls until it completes. Some providers ask for a code or redirect URL; the page
+shows the appropriate field. Closing the settings dialog cancels a pending attempt.
+
+API keys are sent from the local settings page straight to the local OpenCode integration API,
+which stores them in its own credential store alongside `opencode auth login`. Orchestrator never
+returns saved keys to the browser or writes them into its state file. Connected account rows show
+only their labels and can be disconnected. These are the same credentials used by **Model routing**
+when tasks run through `opencode`.
+
+The **OpenCode** card manages your OpenCode account as well. It currently exposes no
+`opencode/*` models for this account (`opencode models` lists none), so that connection is
+available for account management but does not add a new model to the task dropdown by itself. If
+your plan later exposes `opencode/*` models, add their IDs to `model-catalog.js` to make them
+selectable. A `needs_auth` connection reported by OpenCode is shown as **Needs sign-in** rather
+than Connected, and environment-provided credentials are shown alongside saved credentials.
+
 ## How models are connected
 
 New tasks run through the installed **OpenCode CLI**:
@@ -74,6 +102,7 @@ OpenCode is already the account hub for this setup. Its model picker shows these
 | `google` | Gemini API key | `google/gemini-4-neon` |
 | `deepseek` | DeepSeek API key | `deepseek/deepseek-v4-pro` |
 | `opencode-go` | OpenCode Go subscription | `opencode-go/kimi-k3.1-pro` |
+| `opencode` | OpenCode account or API key | IDs shown by `opencode models` for your plan |
 
 To refresh or verify what OpenCode can actually reach:
 
@@ -101,8 +130,9 @@ OpenCode so routing is consistent.
    - `gh auth status`
    - `opencode models` (should list your OpenAI, Claude Agent, Google, DeepSeek and OpenCode Go models)
    - `git --version`
-2. If a provider is missing from `opencode models`, connect it with `opencode auth login` (or the
-   provider page in OpenCode), then verify again. No keys are copied into this repository.
+2. Open **Settings…** in Orchestrator to connect a provider by sign-in or API key, then verify with
+   `opencode models`. `opencode auth login` still works as a terminal fallback. No keys are copied
+   into this repository.
 3. From this folder:
    ```
    bash build-app.sh
@@ -172,7 +202,8 @@ node test/run-tests.js
 
 Runs the end-to-end API test with stand-in Claude/Codex/OpenCode agents, a fake GitHub account,
 and a simulated Tailscale listener. It covers routing persistence, per-task selection, OpenCode
-JSON events, full-auto behavior, session resume, and the private-link gate.
+JSON events, provider sign-in/API-key/disconnect flows, full-auto behavior, session resume, and
+the private-link gate.
 
 Optional UI check (needs `jsdom` installed in the project or `NODE_PATH`):
 
@@ -185,9 +216,10 @@ node test/ui-test.js "$PWD"
 
 - `server.js` — HTTP API, task/worktree lifecycle, OpenCode + native adapters, Tailscale remote gate
 - `model-catalog.js` — model list, reasoning variants, starter routing table
+- `provider-settings.js` — provider labels, descriptions, and the shaped settings response
 - `public/` — the web UI (task dialog, Model routing dialog, remote link dialog)
 - `mac/main.swift` — small Mac app shell
-- `build-app.sh` — builds the app bundle (includes `model-catalog.js`)
+- `build-app.sh` — builds the app bundle (includes `model-catalog.js` and `provider-settings.js`)
 - `test/` — end-to-end and optional UI tests
 
 Data lives in `~/.orchestrator/`: task list and routes in `state.json`, logs in `logs/`, worktrees

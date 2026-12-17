@@ -5,6 +5,7 @@
 const { spawn, execFileSync } = require('child_process');
 const fs = require('fs'), path = require('path'), os = require('os'), http = require('http');
 const assert = require('assert');
+const { shapeProviderSettings } = require('../provider-settings.js');
 
 const ROOT = path.resolve(__dirname, '..');
 const T = fs.mkdtempSync(path.join(os.tmpdir(), 'orch-test-'));
@@ -33,6 +34,7 @@ const env = {
   ...process.env, ORCH_HOME: path.join(T, 'home'), ORCH_CLONE_DIR: path.join(T, 'clones'),
   ORCH_CLAUDE_BIN: path.join(__dirname, 'fake-claude.js'), ORCH_CODEX_BIN: path.join(__dirname, 'fake-codex.js'),
   ORCH_OPENCODE_BIN: path.join(__dirname, 'fake-opencode.js'), OPENCODE_CONFIG: '',
+  FAKE_OPENCODE_SETTINGS_FILE: path.join(T, 'opencode-settings.json'),
   ORCH_TAILSCALE_IP: '::1', ORCH_TAILSCALE_DNS: 'orch-test.ts.net',
   ORCH_GH_BIN: path.join(__dirname, 'fake-gh.sh'), FAKE_GH_ORIGIN: origin, FAKE_GH_LOG: path.join(T, 'gh.log'),
   FAKE_ARGS_LOG: path.join(T, 'args.log'), FAKE_DELAY: '1500',
@@ -75,9 +77,20 @@ async function waitFor(fn, ms = 15000, what = 'condition') {
 }
 const argsLog = () => fs.existsSync(env.FAKE_ARGS_LOG) ? fs.readFileSync(env.FAKE_ARGS_LOG, 'utf8').trim().split('\n').map(JSON.parse) : [];
 const isAlive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+function startOpencodeMock() {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(process.execPath, [path.join(__dirname, 'fake-opencode.js'), 'mock-service', env.FAKE_OPENCODE_SETTINGS_FILE], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let buf = '';
+    proc.stdout.on('data', d => { buf += d; const m = buf.match(/MOCK_OPENCODE_READY (\S+)/); if (m) resolve({ proc, url: m[1] }); });
+    proc.once('exit', code => reject(new Error('mock OpenCode service exited ' + code)));
+  });
+}
 
 (async () => {
   console.log('Temp folder: ' + T);
+  const opencodeMock = await startOpencodeMock();
+  env.ORCH_OPENCODE_API_URL = opencodeMock.url;
+  process.on('exit', () => { try { opencodeMock.proc.kill('SIGTERM'); } catch {} });
   let srv = await startServer();
   let token = await getToken(srv);
   let api = mkApi(srv, token);
@@ -259,6 +272,55 @@ const isAlive = pid => { try { process.kill(pid, 0); return true; } catch { retu
   ok(oa.safeConfig === null, 'full-auto OpenCode is not given the safe config');
   ok(!oa.a.includes('--agent') && oa.configContent === null && oa.projectConfigDisabled === null, 'full-auto OpenCode does not receive the safe-agent enforcement');
 
+  console.log('Provider settings');
+  let ps = await api('GET', '/api/providers');
+  ok(ps.available && ps.providers.length === 6, 'provider settings list the six connected-provider choices');
+  const provider = id => ps.providers.find(p => p.id === id);
+  ok(provider('openai').key && provider('openai').oauth.some(m => m.id === 'chatgpt-token-sharing'), 'OpenAI offers both ChatGPT sign-in and an API key');
+  ok(provider('claude-agent').external.some(m => m.id === 'claude-login') && !provider('claude-agent').key, 'Claude offers its Claude Code sign-in');
+  ok(provider('deepseek').key && provider('google').key && provider('opencode-go').key && provider('opencode').key && provider('opencode').oauth.some(m => m.id === 'device'), 'API-key providers and the OpenCode account are available');
+  const statusShape = shapeProviderSettings([{
+    id: 'openai', methods: [{ type: 'key' }], connections: [
+      { type: 'credential', id: 'cred_a', label: 'Needs login', method: 'oauth', status: { status: 'needs_auth', message: 'Reconnect OpenAI' } },
+      { type: 'env', name: 'OPENAI_API_KEY' },
+    ],
+  }]).find(p => p.id === 'openai');
+  ok(statusShape.connections[0].status.status === 'needs_auth' && statusShape.connections[1].type === 'env' && statusShape.connections[1].label === 'OPENAI_API_KEY', 'provider settings preserve needs-auth and environment connection statuses');
+
+  let pr = await api('POST', '/api/providers/deepseek/connect/key', { key: 'sk-test-secret-value' });
+  ps = pr;
+  ok(provider('deepseek').connections.some(c => c.method === 'key' && c.label === 'DeepSeek'), 'saving an API key adds a DeepSeek connection through OpenCode');
+  ok(!JSON.stringify(pr).includes('sk-test-secret-value'), 'the saved API key is never sent back to the browser');
+  ok(!fs.readFileSync(env.FAKE_ARGS_LOG, 'utf8').includes('sk-test-secret-value'), 'the saved API key is not placed in any child-process arguments');
+  await api('POST', '/api/providers/deepseek/connect/key', { key: '   ' }, true);
+  ok(true, 'an empty API key is rejected');
+  await api('POST', '/api/providers/openai/connect/oauth', { methodID: 'nope' }, true);
+  ok(true, 'an unknown sign-in method is rejected');
+
+  const oauthStart = await api('POST', '/api/providers/openai/connect/oauth', { methodID: 'chatgpt-token-sharing' });
+  ok(oauthStart.attempt && oauthStart.attempt.attemptID.startsWith('con_fake_') && oauthStart.attempt.mode === 'auto', 'starting OAuth returns a pollable sign-in attempt');
+  let oauthStatus = await api('GET', `/api/providers/openai/oauth/${oauthStart.attempt.attemptID}`);
+  ok(oauthStatus.status === 'pending', 'OAuth status starts pending');
+  oauthStatus = await api('GET', `/api/providers/openai/oauth/${oauthStart.attempt.attemptID}`);
+  ok(oauthStatus.status === 'complete', 'polling OAuth status completes the sign-in');
+  ps = await api('GET', '/api/providers');
+  ok(provider('openai').connections.some(c => c.method === 'oauth'), 'the completed OpenAI sign-in appears as a connection');
+
+  const codeStart = await api('POST', '/api/providers/opencode/connect/oauth', { methodID: 'device' });
+  const codeDone = await api('POST', `/api/providers/opencode/oauth/${codeStart.attempt.attemptID}/complete`, { code: 'FAKE-CODE' });
+  ps = await api('GET', '/api/providers');
+  ok(codeDone.ok && provider('opencode').connections.some(c => c.method === 'oauth'), 'a code-based OAuth attempt can be completed');
+
+  const external = await api('POST', '/api/providers/claude-agent/connect/external', { methodID: 'claude-login' });
+  ok(!external.alreadyConnected && external.providers.find(p => p.id === 'claude-agent').connections.length === 1, 'Claude Code connects through its external login');
+  const externalAgain = await api('POST', '/api/providers/claude-agent/connect/external', { methodID: 'claude-login' });
+  ok(externalAgain.alreadyConnected && externalAgain.providers.find(p => p.id === 'claude-agent').connections.length === 1, 'connecting the existing Claude Code login does not duplicate it');
+
+  const google = await api('POST', '/api/providers/google/connect/key', { key: 'AIza-test-key' });
+  const googleConnection = google.providers.find(p => p.id === 'google').connections[0];
+  const disconnected = await api('DELETE', `/api/providers/google/connections/${googleConnection.id}`);
+  ok(disconnected.providers.find(p => p.id === 'google').connections.length === 0, 'disconnecting a provider removes its credential through OpenCode');
+
   console.log('Private Tailscale access');
   await waitFor(async () => !!(await api('GET', '/api/state')).remote, 5000, 'private remote listener');
   const localState = await api('GET', '/api/state');
@@ -300,6 +362,7 @@ const isAlive = pid => { try { process.kill(pid, 0); return true; } catch { retu
 
   srv.kill('SIGTERM');
   await new Promise(r => srv.on('exit', r));
+  opencodeMock.proc.kill('SIGTERM');
   console.log(`\nAll ${passed} checks passed.`);
   fs.rmSync(T, { recursive: true, force: true });
 })().catch(e => { console.error('\nFAILED: ' + e.stack); process.exit(1); });
