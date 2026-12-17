@@ -2,6 +2,17 @@
 // Stand-in for `codex exec --json ...` used by the tests.
 const fs = require('fs');
 const a = process.argv.slice(2);
+if (a.includes('--output-schema')) {
+  const input = fs.readFileSync(0, 'utf8');
+  const { patch } = JSON.parse(input.split('\n').at(-1));
+  const findings = patch.includes('BLOCKING_FIXTURE')
+    ? [{ file: 'src/codex.txt', impact: 'fix', problem: 'The new output includes a fixture marker.' }]
+    : [];
+  if (process.env.FAKE_REVIEW_LOG) fs.appendFileSync(process.env.FAKE_REVIEW_LOG, JSON.stringify({ a, cwd: process.cwd() }) + '\n');
+  fs.writeFileSync(a[a.indexOf('--output-last-message') + 1], JSON.stringify({ summary: 'Fixture review finished.', findings, uncertainties: [] }));
+  console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 60, output_tokens: 20 } }));
+  process.exit(0);
+}
 const prompt = a[a.length - 1];
 const ri = a.indexOf('resume');
 const tid = ri >= 0 ? a[ri + 1] : 'thread-' + Math.random().toString(16).slice(2, 10);

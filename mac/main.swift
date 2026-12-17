@@ -51,9 +51,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
               FileManager.default.fileExists(atPath: serverDir + "/server.js") else {
             showMessage("The app is missing its server files. Run build-app.sh again."); return
         }
-        let nodePath = resource("node-path.txt") ?? "/usr/local/bin/node"
-        guard FileManager.default.isExecutableFile(atPath: nodePath) else {
-            showMessage("Could not find Node.js at \(nodePath). Install Node, then run build-app.sh again."); return
+        let bundledNode = Bundle.main.resourceURL?.appendingPathComponent("runtime/node").path
+        let nodePath = [bundledNode, resource("node-path.txt"), "/opt/homebrew/bin/node", "/usr/local/bin/node"]
+            .compactMap { $0 }
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+        guard let nodePath else {
+            showMessage("Could not find Node.js. Reinstall Orchestrator from the disk image or run build-app.sh with Node installed."); return
         }
 
         let p = Process()
@@ -64,41 +67,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         if let savedPath = resource("shell-path.txt"), !savedPath.isEmpty { env["PATH"] = savedPath }
         p.environment = env
 
-        // Server log for troubleshooting: ~/.orchestrator/app.log
-        let logDir = NSHomeDirectory() + "/.orchestrator"
+        let logDir = env["ORCH_HOME"] ?? NSHomeDirectory() + "/.orchestrator"
         try? FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
         let logPath = logDir + "/app.log"
         FileManager.default.createFile(atPath: logPath, contents: nil)
         logHandle = FileHandle(forWritingAtPath: logPath)
 
-        let out = Pipe(), err = Pipe(), inp = Pipe()
+        let out = Pipe(), inp = Pipe()
         p.standardOutput = out
-        p.standardError = err
+        p.standardError = out
         p.standardInput = inp   // the server quits when this pipe closes, even if the app crashes
         stdinPipe = inp
 
         out.fileHandleForReading.readabilityHandler = { [weak self] h in
             let data = h.availableData
             guard !data.isEmpty, let self = self else { return }
-            self.logHandle?.write(data)
-            if self.serverURL != nil { return }
-            self.outputBuffer += String(decoding: data, as: UTF8.self)
-            for line in self.outputBuffer.components(separatedBy: "\n") where line.hasPrefix("ORCH_READY ") {
-                let urlString = String(line.dropFirst("ORCH_READY ".count)).trimmingCharacters(in: .whitespaces)
-                if let url = URL(string: urlString) {
-                    self.serverURL = url
-                    DispatchQueue.main.async { self.webView.load(URLRequest(url: url)) }
+            DispatchQueue.main.async {
+                self.logHandle?.write(data)
+                guard self.serverURL == nil else { return }
+                self.outputBuffer += String(decoding: data, as: UTF8.self)
+                while let newline = self.outputBuffer.firstIndex(of: "\n") {
+                    let line = self.outputBuffer[..<newline]
+                    self.outputBuffer.removeSubrange(...newline)
+                    if line.hasPrefix("ORCH_READY "), let url = URL(string: String(line.dropFirst("ORCH_READY ".count))) {
+                        self.serverURL = url
+                        self.outputBuffer = ""
+                        self.webView.load(URLRequest(url: url))
+                        break
+                    }
                 }
             }
-        }
-        err.fileHandleForReading.readabilityHandler = { [weak self] h in
-            let data = h.availableData
-            if !data.isEmpty { self?.logHandle?.write(data) }
         }
         p.terminationHandler = { [weak self] proc in
             DispatchQueue.main.async {
                 guard let self = self, !self.quitting else { return }
-                self.showMessage("The Orchestrator server stopped (code \(proc.terminationStatus)). Details are in ~/.orchestrator/app.log. Quit and reopen the app to restart it.")
+                self.showMessage("The Orchestrator server stopped (code \(proc.terminationStatus)). Details are in \(logPath). Quit and reopen the app to restart it.")
             }
         }
         do { try p.run(); server = p }

@@ -3,6 +3,7 @@
 const fs = require('fs');
 const a = process.argv.slice(2);
 const prompt = a[a.indexOf('-p') + 1];
+if (prompt.includes('IGNORE-TERM')) process.on('SIGTERM', () => {});
 const resume = a.includes('--resume') ? a[a.indexOf('--resume') + 1] : null;
 const sid = resume || 'sess-' + Math.random().toString(16).slice(2, 10);
 const out = o => process.stdout.write(JSON.stringify(o) + '\n');

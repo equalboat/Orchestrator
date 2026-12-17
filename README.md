@@ -132,7 +132,19 @@ cost-aware routing proposal and hook inventory. `t3.json` adds worktree and test
 repository when opened in T3. Orchestrator now implements local model routing; T3 is an upstream
 evaluation, not a dependency of this app.
 
-## Setup (once per Mac)
+## Install on an M6 Mac
+
+1. Open `Orchestrator-1.2.0-M6.dmg` and drag **Orchestrator** into **Applications**.
+2. Open **Orchestrator** from Applications and eject the disk image.
+3. Install and sign in to the command-line tools you plan to use. The DMG bundles Node.js. Git is
+   available through Apple's Command Line Tools (`xcode-select --install`). GitHub actions use
+   `gh auth login`. New tasks use OpenCode and the provider you choose in **Settings…**; **AI
+   Review** needs Codex.
+
+The local build is ad-hoc signed. A downloaded copy may require a one-time approval in **System
+Settings → Privacy & Security → Open Anyway**.
+
+## Build from source
 
 1. These commands should work in Terminal:
    - `node --version` (18 or newer)
@@ -149,6 +161,11 @@ evaluation, not a dependency of this app.
    That builds **Orchestrator.app** in `~/Applications` and opens it. The app runs `node server.js`.
 4. Without the Mac app: `node server.js --open` opens the same thing in your browser. Ctrl-C stops it.
 
+Run `bash build-app.sh` again whenever you change the code. The development build uses the
+Terminal's Node.js and PATH. To build the drag-to-install DMG with the bundled arm64 runtime, run
+`bash build-app.sh --dmg` with a Swift toolchain that supports `apple-m6`. The disk image goes in
+`dist/`.
+
 On this machine OpenCode's catalog currently includes GPT-6.3 Astra (with `max`), Claude Opus,
 Sonnet and Fable, Gemini 4 Neon, DeepSeek V4 Pro/Flash, and OpenCode Go models.
 
@@ -159,6 +176,17 @@ Sonnet and Fable, Gemini 4 Neon, DeepSeek V4 Pro/Flash, and OpenCode Go models.
 3. Pick a task type — e.g. **Financial analysis** applies Gemini 4 Neon + High.
 4. Change the model/reasoning if needed, write a prompt, and press **Start**.
 5. Use the **Changes** tab to review, then **Push & open PR**.
+
+**AI Review** sends your task prompt and code diff to a fresh, read-only Codex session. Enable
+automatic reviews when creating a task, or select **Run AI review** on an existing task.
+Orchestrator remembers the new-task preference for that repository. Review results explain any
+suggested fixes or remaining uncertainty before you choose to open a PR. A review covers the code
+diff; check **Output** for tests the coding agent ran. Orchestrator reuses a completed review if
+the diff is unchanged and asks you to review again or confirm an override before pushing a changed
+or flagged diff.
+
+**Push & open PR** stages task changes, pushes `orch/<task-name>` and opens the PR into the
+starting branch. The PR body starts blank and the app's commit message uses the title.
 
 ## Safety modes
 
@@ -174,7 +202,8 @@ With **Full auto** on, OpenCode runs with `--auto` and without the safe config, 
 commands and use its tools without asking. Use that only for tasks/repos you trust.
 
 Ignored `.env` files in the repo root are copied into each task worktree so projects can run.
-They are never committed; git would ignore them anyway, and the push code refuses to stage them.
+The app records the copied names, excludes them from staging, and refuses to push if one appears
+in the index or in the task's commit history.
 
 ## From your iPhone or another Mac (Tailscale)
 
@@ -203,6 +232,16 @@ for unusual network setups.
 The host must be powered on and awake for the link to work. Remote Macs do not run agents locally
 in this version; they control the host. A coordinator with separate worker Macs is a later step.
 
+## Where things live
+
+- `~/.orchestrator/` holds the task list and routes in `state.json`, logs in `logs/`, and
+  worktrees in `worktrees/`.
+- `~/.orchestrator/app.log` has the server log if something goes wrong.
+- `~/.orchestrator/remote-access.key` is the private-link secret (mode `0600`).
+- The app picks its own local port and shuts everything down, including running agents, when you
+  quit. It remembers the last port and falls back to a fresh one if it is busy.
+- A single Orchestrator server can use a given data directory at a time.
+
 ## Tests
 
 ```
@@ -212,7 +251,8 @@ node test/run-tests.js
 Runs the end-to-end API test with stand-in Claude/Codex/OpenCode agents, a fake GitHub account,
 and a simulated Tailscale listener. It covers routing persistence, per-task selection, OpenCode
 JSON events, provider sign-in/API-key/disconnect flows, full-auto behavior, session resume, and
-the private-link gate.
+the private-link gate. It also covers AI review and stale-report overrides, environment-file
+protection, deletion during setup, and the single-server data-directory lock.
 
 Optional UI check (needs `jsdom` installed in the project or `NODE_PATH`):
 
@@ -240,16 +280,13 @@ estimated spend where prices are supplied; the full rules and current limits are
 
 ## Files
 
-- `server.js` — HTTP API, task/worktree lifecycle, OpenCode + native adapters, Tailscale remote gate
+- `server.js` — HTTP API, task/worktree lifecycle, OpenCode + native adapters, AI review, Tailscale remote gate
 - `model-catalog.js` — model list, reasoning variants, starter routing table
 - `provider-settings.js` — provider labels, descriptions, and the shaped settings response
 - `harness/` — first local, dry-run Twillor workflow slice; see [`harness/README.md`](harness/README.md)
 - `harness/lowcost/` — project-agnostic budgeted runner, mocked demo, two Node fixture repos, and tests; see [`harness/lowcost/README.md`](harness/lowcost/README.md)
 - `public/` — the web UI (task dialog, Model routing dialog, remote link dialog)
+- `mac/AppIcon.jpg` — app icon source
 - `mac/main.swift` — small Mac app shell
-- `build-app.sh` — builds the app bundle (includes `model-catalog.js` and `provider-settings.js`)
+- `build-app.sh` — builds the app bundle; `--dmg` packages an M6-optimized disk image with a bundled Node.js runtime
 - `test/` — end-to-end and optional UI tests
-
-Data lives in `~/.orchestrator/`: task list and routes in `state.json`, logs in `logs/`, worktrees
-in `worktrees/`, and the remote key in `remote-access.key`. The app chooses a saved local port and
-falls back to a fresh one if it is busy.
