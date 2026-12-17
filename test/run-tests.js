@@ -32,6 +32,8 @@ fs.writeFileSync(path.join(local, '.env.local'), 'X=1\n');     // not ignored: m
 const env = {
   ...process.env, ORCH_HOME: path.join(T, 'home'), ORCH_CLONE_DIR: path.join(T, 'clones'),
   ORCH_CLAUDE_BIN: path.join(__dirname, 'fake-claude.js'), ORCH_CODEX_BIN: path.join(__dirname, 'fake-codex.js'),
+  ORCH_OPENCODE_BIN: path.join(__dirname, 'fake-opencode.js'), OPENCODE_CONFIG: '',
+  ORCH_TAILSCALE_IP: '::1', ORCH_TAILSCALE_DNS: 'orch-test.ts.net',
   ORCH_GH_BIN: path.join(__dirname, 'fake-gh.sh'), FAKE_GH_ORIGIN: origin, FAKE_GH_LOG: path.join(T, 'gh.log'),
   FAKE_ARGS_LOG: path.join(T, 'args.log'), FAKE_DELAY: '1500',
   GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com',
@@ -91,7 +93,7 @@ const isAlive = pid => { try { process.kill(pid, 0); return true; } catch { retu
   await api('POST', '/api/repos', { path: T }, true);
   ok(true, 'rejects a folder that is not a git repo');
   const cloned = await api('POST', '/api/repos/clone', { repo: 'https://github.com/example/demo2.git' });
-  ok(cloned.path === path.join(env.ORCH_CLONE_DIR, 'demo2') && fs.existsSync(path.join(cloned.path, 'README.md')), 'clones from GitHub with gh into the clone folder');
+  ok(cloned.path === fs.realpathSync(path.join(env.ORCH_CLONE_DIR, 'demo2')) && fs.existsSync(path.join(cloned.path, 'README.md')), 'clones from GitHub with gh into the clone folder');
   const br = await api('GET', `/api/repos/${repo.id}/branches`);
   ok(br.branches.includes('main') && br.branches.includes('develop'), 'lists branches to start from');
   ok((await api('GET', '/api/github/repos')).repos.includes('example/demo'), 'lists GitHub repos for the picker');
@@ -206,6 +208,89 @@ const isAlive = pid => { try { process.kill(pid, 0); return true; } catch { retu
   ok(r2.status === 'stopped' && /quit|closed/.test(r2.note), 'after a restart, interrupted tasks show as Stopped');
   ok(st.tasks.find(x => x.id === tc.id).prUrl, 'tasks and PR links persist across restarts');
   ok((await api('GET', `/api/tasks/${tc.id}/log`)).lines.length > 5, 'output history persists');
+
+  console.log('Model routing and OpenCode');
+  st = await api('GET', '/api/state');
+  const astra = st.models.find(m => m.id === 'openai/gpt-6.3-astra');
+  ok(astra && astra.efforts.join(',') === 'low,medium,high,xhigh,max', 'catalog exposes GPT-6.3 Astra reasoning levels');
+  const neon = st.models.find(m => m.id === 'google/gemini-4-neon');
+  ok(neon && neon.efforts.includes('high'), 'catalog exposes Gemini 4 Neon with high reasoning');
+  const routes = Object.fromEntries(st.routes.map(r => [r.id, r]));
+  ok(routes.orchestrator && routes.orchestrator.modelId === 'openai/gpt-6.3-astra' && routes.orchestrator.effort === 'max', 'default Orchestrator route is GPT-6.3 Astra Max');
+  ok(['financial', 'math', 'accounting', 'tax'].every(k => routes[k] && routes[k].modelId === 'google/gemini-4-neon' && routes[k].effort === 'high'), 'finance/math/accounting/tax default to Gemini 4 Neon High');
+  ok(st.tools.opencode, 'state reports OpenCode as available');
+
+  const changed = st.routes.map(r => r.id === 'implementation' ? { ...r, modelId: 'deepseek/deepseek-v4-pro', effort: 'high' } : r);
+  await api('POST', '/api/routes', { routes: changed });
+  st = await api('GET', '/api/state');
+  ok(st.routes.find(r => r.id === 'implementation').modelId === 'deepseek/deepseek-v4-pro', 'saving a routing row persists the new model');
+  await api('POST', '/api/routes', { routes: st.routes.map(r => r.id === 'orchestrator' ? { ...r, effort: 'impossible' } : r) }, true);
+  ok((await api('GET', '/api/state')).routes.find(r => r.id === 'orchestrator').effort === 'max', 'rejects an unsupported reasoning level');
+
+  const ot = (await api('POST', '/api/tasks', { repoId: repo.id, prompt: 'Route me through OpenCode', routeId: 'implementation' })).tasks[0];
+  ok(ot.agent === 'opencode' && ot.modelId === 'deepseek/deepseek-v4-pro' && ot.effort === 'high' && ot.routeId === 'implementation', 'a route creates an OpenCode task with its model and reasoning level');
+  await waitFor(async () => (await api('GET', '/api/state')).tasks.find(t => t.id === ot.id).status === 'done', 15000, 'OpenCode task');
+  let otState = (await api('GET', '/api/state')).tasks.find(t => t.id === ot.id);
+  ok(otState.sessionId && otState.sessionId.startsWith('ses_') && otState.changedFiles === 1, 'OpenCode session id and changed file are saved');
+  let oa = argsLog().filter(x => x.opencode).find(x => (fs.realpathSync(ot.path) === x.cwd || ot.path === x.cwd) && x.a.includes('Route me through OpenCode'));
+  ok(oa && oa.a[0] === 'run' && oa.a.includes('--format') && oa.a.includes('json'), 'OpenCode runs in JSON event mode');
+  ok(oa.a.includes('--model') && oa.a[oa.a.indexOf('--model') + 1] === 'deepseek/deepseek-v4-pro#high', 'OpenCode receives the provider/model#effort selection');
+  ok(!!oa.safeConfig && /opencode-safe\.json$/.test(oa.safeConfig), 'non-full-auto OpenCode runs use the safe config');
+  const safePolicy = JSON.parse(fs.readFileSync(oa.safeConfig, 'utf8'));
+  ok(safePolicy.permissions[0].action === '*' && safePolicy.permissions[0].effect === 'deny' && safePolicy.permissions.some(p => p.action === 'shell' && p.effect === 'deny') && safePolicy.permissions.some(p => p.action === 'execute' && p.effect === 'deny'), 'the safe config uses a default-deny allowlist and blocks shell and Code Mode');
+  ok(safePolicy.plugins && safePolicy.plugins.includes('-opencode.tools'), 'the safe config disables OpenCode worktree/session management tools');
+  ok(safePolicy.agents && safePolicy.agents['orchestrator-safe'] && safePolicy.agents['orchestrator-safe'].permissions.some(p => p.action === 'shell' && p.effect === 'deny'), 'the safe config defines a restricted primary agent');
+  ok(oa.a.includes('--agent') && oa.a[oa.a.indexOf('--agent') + 1] === 'orchestrator-safe', 'non-full-auto OpenCode pins the restricted agent');
+  ok(oa.projectConfigDisabled === 'true', 'non-full-auto OpenCode ignores repository-controlled config');
+  ok(oa.configContent && JSON.parse(oa.configContent).agents['orchestrator-safe'].permissions.some(p => p.action === 'shell' && p.effect === 'deny'), 'the safe policy is also injected at the highest-precedence inline config source');
+  const olog = (await api('GET', `/api/tasks/${ot.id}/log`)).lines;
+  ok(olog.some(l => l.k === 'tool' && l.s.includes('bash')) && olog.some(l => l.k === 'text' && l.s.includes('OpenCode did')), 'OpenCode JSON events become readable log lines');
+
+  await api('POST', `/api/tasks/${ot.id}/message`, { prompt: 'Now continue in OpenCode' });
+  await waitFor(async () => (await api('GET', '/api/state')).tasks.find(t => t.id === ot.id).status === 'done', 15000, 'OpenCode follow-up');
+  oa = argsLog().filter(x => x.opencode).pop();
+  ok(oa.a.includes('--session') && oa.a[oa.a.indexOf('--session') + 1] === otState.sessionId, 'OpenCode follow-ups resume the saved session');
+  ok(fs.readFileSync(path.join(ot.path, 'opencode.txt'), 'utf8').includes('follow-up'), 'OpenCode follow-up works in the same worktree');
+
+  const ofa = (await api('POST', '/api/tasks', { repoId: repo.id, prompt: 'OpenCode with full auto', modelId: 'openai/gpt-6.3-astra', effort: 'max', fullAuto: true })).tasks[0];
+  await waitFor(async () => (await api('GET', '/api/state')).tasks.find(t => t.id === ofa.id).status === 'done', 15000, 'OpenCode full auto');
+  oa = argsLog().filter(x => x.opencode).pop();
+  ok(oa.a.includes('--auto') && oa.a.includes('openai/gpt-6.3-astra#max'), 'full-auto OpenCode passes --auto and the requested model');
+  ok(oa.safeConfig === null, 'full-auto OpenCode is not given the safe config');
+  ok(!oa.a.includes('--agent') && oa.configContent === null && oa.projectConfigDisabled === null, 'full-auto OpenCode does not receive the safe-agent enforcement');
+
+  console.log('Private Tailscale access');
+  await waitFor(async () => !!(await api('GET', '/api/state')).remote, 5000, 'private remote listener');
+  const localState = await api('GET', '/api/state');
+  ok(localState.localClient === true && localState.remote.accessUrl.includes('?key='), 'local state exposes the private phone link');
+  const remoteBase = localState.remote.url;
+  const blocked = await fetch(remoteBase);
+  ok(blocked.status === 401 && (await blocked.text()).includes('Remote access is locked'), 'remote page is locked before pairing');
+  ok((await fetch(remoteBase + 'api/state')).status === 401, 'remote API is locked before pairing');
+  const malformedCookie = await fetch(remoteBase + 'api/state', { headers: { Cookie: 'orch_remote=%E0%A4%A' } });
+  ok(malformedCookie.status === 401 && (await api('GET', '/api/state')).routes.length > 0, 'a malformed remote cookie is rejected without crashing the server');
+  ok((await fetch(remoteBase + '?key=wrong', { redirect: 'manual' })).status === 401, 'a wrong remote key is rejected');
+  const unlock = await fetch(localState.remote.accessUrl, { redirect: 'manual' });
+  const cookie = (unlock.headers.get('set-cookie') || '').split(';')[0];
+  ok(unlock.status === 302 && unlock.headers.get('location') === '/' && cookie.startsWith('orch_remote='), 'the private link unlocks a secure cookie and strips the key from the URL');
+  ok(/SameSite=Lax/i.test(unlock.headers.get('set-cookie') || ''), 'the unlock cookie survives a top-level navigation to the link');
+  const remotePage = await fetch(remoteBase, { headers: { Cookie: cookie } });
+  const remoteHtml = await remotePage.text();
+  const rtok = remoteHtml.match(/name="orch-token" content="([a-f0-9]+)"/);
+  ok(remotePage.status === 200 && !!rtok, 'remote browser loads the Orchestrator page after unlocking');
+  const remoteState = await (await fetch(remoteBase + 'api/state', { headers: { Cookie: cookie, 'X-Orch-Token': rtok[1] } })).json();
+  ok(remoteState.localClient === false && remoteState.tasks.length === localState.tasks.length, 'remote client is marked non-local and sees shared state');
+  ok((await fetch(remoteBase + 'api/state', { headers: { Cookie: cookie } })).status === 200, 'the unlocked remote cookie authorizes the API without the in-page token');
+  ok((await fetch(remoteBase + 'app.js', { headers: { Cookie: cookie } })).status === 200, 'unlocked remote client can load the app');
+  ok((await fetch(remoteBase + 'app.js')).status === 401, 'remote static files stay locked without the cookie');
+  const remoteOpen = await fetch(remoteBase + `api/tasks/${ot.id}/open`, { method: 'POST', headers: { Cookie: cookie, 'X-Orch-Token': rtok[1], 'Content-Type': 'application/json' }, body: '{}' });
+  ok(remoteOpen.status === 403, 'remote clients cannot open apps on the host Mac');
+  srv.stdin.end();
+  await new Promise(r => srv.on('exit', r));
+  srv = await startServer(); token = await getToken(srv); api = mkApi(srv, token);
+  await waitFor(async () => !!(await api('GET', '/api/state')).remote, 5000, 'remote listener after restart');
+  const restartedBase = (await api('GET', '/api/state')).remote.url;
+  ok((await fetch(restartedBase + 'api/state', { headers: { Cookie: cookie } })).status === 200, 'the unlocked remote cookie survives a real server restart');
 
   console.log('Delete');
   await api('DELETE', `/api/tasks/${tx.id}?deleteBranch=1`);

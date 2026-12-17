@@ -16,16 +16,18 @@
     </div>
     <div id="toolStatus" class="tools"></div>
     <div id="repoList" class="repo-list"></div>
+    <button class="btn ghost remote-link hidden" id="remoteBtn">Phone / remote link…</button>
+    <button class="btn ghost route-settings" id="routingBtn">Model routing…</button>
     <button class="btn ghost add-repo" id="addRepoBtn">+ Add repository</button>
   </aside>
 
   <main class="main" id="main">
     <div class="empty" id="emptyState">
-      <h2>Run coding agents side by side</h2>
-      <p>Each task gets its own branch and folder, so Claude Code and Codex can work at the same time without stepping on each other.</p>
+      <h2>Route every task to the right model</h2>
+      <p>Each task gets its own branch and folder, and its own model and reasoning level. Pick a task type or choose a model directly.</p>
       <ol>
         <li>Add a repository from your Mac or GitHub.</li>
-        <li>Start a task with a prompt and pick an agent.</li>
+        <li>Start a task with a prompt, task type, model, and reasoning level.</li>
         <li>Watch it work, review the changes, then push and open a pull request.</li>
       </ol>
       <button class="btn primary" id="emptyAddRepo">Add a repository</button>
@@ -78,17 +80,48 @@
     <div class="row">
       <label>Start from branch <select id="tfBase"></select></label>
     </div>
-    <fieldset>
-      <legend>Agent <span class="hint">(pick both to compare)</span></legend>
-      <label class="check"><input type="checkbox" id="tfClaude" checked> Claude Code</label>
-      <label class="check"><input type="checkbox" id="tfCodex"> Codex</label>
-    </fieldset>
+    <div class="route-grid">
+      <label>Task type <select id="tfRoute"></select></label>
+      <label>Model <select id="tfModel"></select></label>
+      <label>Reasoning <select id="tfEffort"></select></label>
+    </div>
+    <p class="hint route-hint" id="tfRouteHint"></p>
     <label class="check"><input type="checkbox" id="tfAuto"> Full auto: let the agent run any command without asking
-      <span class="hint block">Off: Claude Code can edit files but not run commands; Codex runs commands inside a sandbox limited to the task folder.</span></label>
+      <span class="hint block">Off: the agent can edit the task folder but cannot run shell commands. On: the agent can run commands without asking and use any model capability.</span></label>
     <div class="error" id="tfError"></div>
     <div class="dialog-actions">
       <button class="btn" value="cancel" formnovalidate>Cancel</button>
       <button class="btn primary" id="tfSubmit" value="ok">Start</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Model routing -->
+<dialog id="routingDialog">
+  <form method="dialog" id="routingForm">
+    <h3>Model routing</h3>
+    <p class="hint">Defaults for each task type. You can still override the model and reasoning level on any individual task.</p>
+    <div id="routingRows" class="routing-rows"></div>
+    <div class="error" id="rtError"></div>
+    <div class="dialog-actions routing-actions">
+      <button class="btn small" type="button" id="rtAdd">+ Add task type</button>
+      <span class="spacer"></span>
+      <button class="btn" value="cancel" formnovalidate>Cancel</button>
+      <button class="btn primary" id="rtSave" value="ok">Save routing</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Private remote link -->
+<dialog id="remoteDialog">
+  <form method="dialog">
+    <h3>Use Orchestrator from your iPhone or another Mac</h3>
+    <p class="hint">Keep Tailscale on for both devices. Open this private link once on the other device. The link includes an access key, so treat it like a password.</p>
+    <label>Private access link <input id="remoteLink" readonly></label>
+    <div class="hint" id="remoteCopyNote"></div>
+    <div class="dialog-actions">
+      <button class="btn" type="button" id="remoteCopy">Copy link</button>
+      <button class="btn primary" value="close">Done</button>
     </div>
   </form>
 </dialog>

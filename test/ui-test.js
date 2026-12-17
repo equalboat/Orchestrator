@@ -16,7 +16,9 @@ git(repoDir, 'config', 'user.email', 't@e.com'); git(repoDir, 'config', 'user.na
 fs.writeFileSync(path.join(repoDir, 'README.md'), '# webapp\n'); git(repoDir, 'add', '-A'); git(repoDir, 'commit', '-qm', 'init'); git(repoDir, 'push', '-q', 'origin', 'main');
 
 const env = { ...process.env, ORCH_HOME: path.join(T, 'home'), ORCH_CLAUDE_BIN: path.join(APP, 'test/fake-claude.js'),
-  ORCH_CODEX_BIN: path.join(APP, 'test/fake-codex.js'), ORCH_GH_BIN: path.join(APP, 'test/fake-gh.sh'), FAKE_GH_LOG: path.join(T, 'gh.log'), FAKE_DELAY: '2500',
+  ORCH_OPENCODE_BIN: path.join(APP, 'test/fake-opencode.js'), ORCH_CODEX_BIN: path.join(APP, 'test/fake-codex.js'),
+  ORCH_GH_BIN: path.join(APP, 'test/fake-gh.sh'), FAKE_GH_LOG: path.join(T, 'gh.log'), FAKE_DELAY: '2500',
+  ORCH_NO_REMOTE: '1', OPENCODE_CONFIG: '',
   GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@e.com', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@e.com' };
 
 (async () => {
@@ -55,11 +57,21 @@ const env = { ...process.env, ORCH_HOME: path.join(T, 'home'), ORCH_CLAUDE_BIN: 
   w.eval(fs.readFileSync(path.join(APP, 'public/app.js'), 'utf8'));
   const $ = id => w.document.getElementById(id);
   const click = el => el.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+  const change = el => el.dispatchEvent(new w.Event('change', { bubbles: true }));
   const until = async (fn, what, ms = 10000) => { const e = Date.now() + ms; while (Date.now() < e) { if (fn()) return; await sleep(100); } throw new Error('timeout: ' + what); };
 
-  await until(() => $('toolStatus').children.length === 4, 'tool status');
+  await until(() => $('toolStatus').children.length === 5, 'tool status');
   ok(!$('emptyState').classList.contains('hidden') && $('emptyAddRepo').textContent === 'Add a repository', 'first launch shows the welcome screen');
-  ok([...$('toolStatus').children].every(s => !s.classList.contains('missing')), 'shows Claude Code, Codex, GitHub CLI and git as found');
+  ok([...$('toolStatus').children].every(s => !s.classList.contains('missing')), 'shows OpenCode, Claude Code, Codex, GitHub CLI and git as found');
+  ok($('remoteBtn').classList.contains('hidden'), 'remote link stays hidden when Tailscale access is off');
+
+  click($('routingBtn'));
+  ok($('routingDialog').open && $('routingRows').querySelectorAll('.route-row[data-i]').length >= 10, 'Model routing opens with the starter task types');
+  const firstRoute = $('routingRows').querySelector('.route-row[data-i]');
+  ok(firstRoute.querySelector('.route-name-input').value === 'Orchestrator' &&
+    firstRoute.querySelector('.route-model-input').value === 'openai/gpt-6.3-astra' &&
+    firstRoute.querySelector('.route-effort-input').value === 'max', 'routing row shows Orchestrator → GPT-6.3 Astra → Max');
+  $('routingDialog').close('cancel');
 
   click($('emptyAddRepo'));
   ok($('repoDialog').open, 'Add repository opens');
@@ -73,28 +85,38 @@ const env = { ...process.env, ORCH_HOME: path.join(T, 'home'), ORCH_CLAUDE_BIN: 
   click($('newTaskBtn'));
   await until(() => $('tfBase').options.length > 0, 'branches');
   ok($('taskDialog').open && $('tfBase').value === 'main', 'New task opens with the default branch picked');
-  $('tfPrompt').value = 'Add a contact page'; $('tfCodex').checked = true;
+  ok($('tfRoute').value === 'orchestrator' && $('tfModel').value === 'openai/gpt-6.3-astra' && $('tfEffort').value === 'max', 'new task starts with the Orchestrator route defaults');
+  $('tfRoute').value = 'financial'; change($('tfRoute'));
+  ok($('tfModel').value === 'google/gemini-4-neon' && $('tfEffort').value === 'high', 'picking Financial applies Gemini 4 Neon → High');
+  $('tfModel').value = 'deepseek/deepseek-v4-pro'; change($('tfModel'));
+  ok([...$('tfEffort').options].map(o => o.value).join(',') === 'none,low,high,max', 'changing model updates the supported reasoning levels');
+  $('tfRoute').value = 'orchestrator'; change($('tfRoute'));
+  ok($('tfModel').value === 'openai/gpt-6.3-astra' && $('tfEffort').value === 'max', 'picking a task type restores its saved defaults');
+  $('tfEffort').value = 'high';
+  $('tfPrompt').value = 'Add a contact page';
   $('taskForm').dispatchEvent(new w.SubmitEvent('submit', { submitter: $('tfSubmit'), cancelable: true }));
   await until(() => !$('taskDialog').open, 'task dialog close');
-  await until(() => $('repoList').querySelectorAll('.task-item').length === 2, 'two tasks in sidebar');
-  ok(true, 'both agents show up as tasks in the sidebar');
+  await until(() => $('repoList').querySelectorAll('.task-item').length === 1, 'task in sidebar');
+  ok(true, 'the new task shows up in the sidebar');
   ok(!$('taskView').classList.contains('hidden') && $('tvTitle').textContent === 'Add a contact page', 'the new task opens');
-  await until(() => $('log').textContent.includes('Working on: Add a contact page') || $('log').textContent.includes('Codex did'), 'live output');
-  ok(true, 'agent output streams into the window live');
+  ok($('tvMeta').textContent.includes('GPT-6.3 Astra') && $('tvMeta').textContent.includes('High'), 'task header shows the chosen model and per-task reasoning override');
+  await until(() => $('log').textContent.includes('OpenCode did: Add a contact page'), 'live OpenCode output');
+  ok(true, 'OpenCode output streams into the window live');
   ok(!$('stopBtn').classList.contains('hidden') && $('prBtn').disabled, 'while running: Stop shown, Push disabled');
-  await until(() => [...$('repoList').querySelectorAll('.status-dot')].every(d => d.classList.contains('done')), 'both done', 15000);
+  await until(() => [...$('repoList').querySelectorAll('.status-dot')].every(d => d.classList.contains('done')), 'task done', 15000);
   ok($('repoList').textContent.includes('Ready for review'), 'finished tasks show Ready for review');
   await until(() => $('stopBtn').classList.contains('hidden'), 'header refresh');
   ok(!$('prBtn').disabled, 'Push enabled when done');
+  click($('newTaskBtn'));
+  await until(() => $('tfBase').options.length > 0, 'branches again');
+  ok($('tfRoute').value === 'orchestrator' && $('tfEffort').value === 'max' && !$('tfAuto').checked, 'the next new task uses the saved route default and full auto is off again');
+  $('taskDialog').close('cancel');
 
-  // switch to the Claude task and look at changes
-  const claudeItem = [...$('repoList').querySelectorAll('.task-item')].find(e => e.textContent.includes('Claude Code'));
-  click(claudeItem);
-  await until(() => $('log').textContent.includes('Working on'), 'claude log');
+  // look at changes
   click(w.document.querySelector('.tab[data-tab="changes"]'));
-  await until(() => $('diff').querySelectorAll('.dfile').length === 2, 'diff files');
-  ok($('diff').textContent.includes('hello.txt') && $('diff').querySelector('.dl.a'), 'Changes tab shows each file with added lines');
-  ok($('changeCount').textContent === '2', 'tab shows the number of changed files');
+  await until(() => $('diff').querySelectorAll('.dfile').length === 1, 'diff files');
+  ok($('diff').textContent.includes('opencode.txt') && $('diff').querySelector('.dl.a'), 'Changes tab shows the changed file with added lines');
+  ok($('changeCount').textContent === '1', 'tab shows the number of changed files');
 
   // follow-up
   click(w.document.querySelector('.tab[data-tab="output"]'));
@@ -125,11 +147,12 @@ const env = { ...process.env, ORCH_HOME: path.join(T, 'home'), ORCH_CLAUDE_BIN: 
   click($('deleteBtn'));
   ok($('confirmDialog').open && !$('cfCheckWrap').classList.contains('hidden'), 'Delete asks to confirm, with a delete-branch option');
   $('confirmDialog').close('ok');
-  await until(() => $('repoList').querySelectorAll('.task-item').length === 1, 'deleted');
+  await until(() => $('repoList').querySelectorAll('.task-item').length === 0, 'deleted');
   ok(true, 'deleting removes the task from the sidebar');
 
   ok(errors.length === 0, 'no script errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
-  srv.kill('SIGTERM');
+  await new Promise(resolve => { srv.once('exit', resolve); srv.kill('SIGTERM'); });
+  fs.rmSync(T, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   console.log(`\nUI: all ${n} checks passed.`);
   process.exit(0);
 })().catch(e => { console.error(e); process.exit(1); });

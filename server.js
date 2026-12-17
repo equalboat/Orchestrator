@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Orchestrator: run Claude Code and Codex on parallel tasks, each in its own git worktree.
-// Plain Node.js (18+), no npm packages. Listens on 127.0.0.1 only.
+// Orchestrator: route coding tasks to models through OpenCode, each in its own git worktree.
+// Claude Code and Codex remain supported as legacy native agents.
+// Plain Node.js (18+), no npm packages. Local UI on 127.0.0.1; optional Tailscale listener.
 //
 //   node server.js                 run in a terminal, opens nothing
 //   node server.js --open          also open the page in your browser
@@ -15,6 +16,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
+const { PROVIDERS, MODEL_CATALOG, DEFAULT_ROUTES, getModel } = require('./model-catalog');
 
 // ---------- settings ----------
 const HOME = os.homedir();
@@ -23,11 +25,33 @@ const WORKTREE_DIR = process.env.ORCH_WORKTREES || path.join(DATA_DIR, 'worktree
 const CLONE_DIR = process.env.ORCH_CLONE_DIR || path.join(HOME, 'Developer');
 const LOG_DIR = path.join(DATA_DIR, 'logs');
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
+const OPENCODE_SAFE_CONFIG = path.join(DATA_DIR, 'opencode-safe.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const TOKEN = crypto.randomBytes(24).toString('hex');
 const args = process.argv.slice(2);
 const argPort = args.includes('--port') ? Number(args[args.indexOf('--port') + 1]) : 0;
 const MAX_LINES_IN_MEMORY = 4000;
+const OPENCODE_SAFE_AGENT = 'orchestrator-safe';
+// Default-deny allowlist: in safe mode the agent may inspect and edit the
+// worktree, but shell, network tools, subagents, Code Mode and external paths
+// stay unavailable. Later matching rules win in OpenCode.
+const OPENCODE_SAFE_PERMISSIONS = [
+  { action: '*', resource: '*', effect: 'deny' },
+  { action: 'read', resource: '*', effect: 'allow' },
+  { action: 'read', resource: '*.env', effect: 'deny' },
+  { action: 'read', resource: '*.env.*', effect: 'deny' },
+  { action: 'read', resource: '*.env.example', effect: 'allow' },
+  { action: 'edit', resource: '*', effect: 'allow' },
+  { action: 'glob', resource: '*', effect: 'allow' },
+  { action: 'grep', resource: '*', effect: 'allow' },
+  { action: 'question', resource: '*', effect: 'allow' },
+  { action: 'skill', resource: '*', effect: 'allow' },
+  { action: 'shell', resource: '*', effect: 'deny' },
+  { action: 'external_directory', resource: '*', effect: 'deny' },
+  { action: 'subagent', resource: '*', effect: 'deny' },
+  { action: 'execute', resource: '*', effect: 'deny' },
+  { action: 'browser', resource: '*', effect: 'deny' },
+];
 
 // GUI apps on a Mac don't get your shell's PATH, so add the usual install spots.
 const extraPath = [
@@ -40,6 +64,7 @@ process.env.PATH = [...new Set([...(process.env.PATH || '').split(':').filter(Bo
 const BIN = {
   claude: process.env.ORCH_CLAUDE_BIN || 'claude',
   codex: process.env.ORCH_CODEX_BIN || 'codex',
+  opencode: process.env.ORCH_OPENCODE_BIN || 'opencode',
   gh: process.env.ORCH_GH_BIN || 'gh',
   git: 'git',
 };
@@ -62,12 +87,73 @@ function loadState() {
   fs.mkdirSync(WORKTREE_DIR, { recursive: true });
   try { state = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')); } catch {}
   state.repos ||= []; state.tasks ||= [];
+  // Seed routing presets only for a fresh/old state file. If every route was
+  // deleted deliberately, keep the empty list rather than bringing them back.
+  if (!Array.isArray(state.routes)) state.routes = DEFAULT_ROUTES.map(r => ({ ...r }));
+  state.routes = state.routes.map(cleanRoute).filter(Boolean);
   for (const t of state.tasks) {
     if (t.status === 'running' || t.status === 'starting') {
       t.status = 'stopped'; t.note = 'Interrupted when the app closed. Send a follow-up to continue.';
     }
   }
+  writeOpenCodeSafeConfig();
   saveStateNow();
+}
+
+// The safe OpenCode policy mirrors Claude's acceptEdits mode: the agent may
+// edit the task worktree, but may not execute shell commands or reach files
+// outside it. Full auto runs without this policy and passes --auto.
+function writeOpenCodeSafeConfig() {
+  fs.writeFileSync(OPENCODE_SAFE_CONFIG, JSON.stringify(openCodeSafeConfig(), null, 2));
+}
+
+function openCodeSafeConfig() {
+  return {
+    $schema: 'https://opencode.ai/config.json',
+    permissions: OPENCODE_SAFE_PERMISSIONS,
+    // These internal namespaces do not have a normal permission action for
+    // every operation (e.g. worktree_create/list), so remove them explicitly.
+    plugins: ['-opencode.tools', '-opencode.browser'],
+    // Use a dedicated agent name so project/global agent rules for the
+    // built-in `build` agent cannot broaden the policy. We also pass --agent.
+    agents: {
+      [OPENCODE_SAFE_AGENT]: {
+        description: 'Safe-edit agent used by Orchestrator',
+        mode: 'primary',
+        permissions: OPENCODE_SAFE_PERMISSIONS,
+      },
+    },
+  };
+}
+
+function cleanRoute(route) {
+  if (!route) return null;
+  const model = getModel(route.modelId);
+  if (!model || !model.efforts.includes(route.effort)) return null;
+  const name = String(route.name || '').trim().slice(0, 80);
+  if (!name) return null;
+  const id = /^[a-z0-9][a-z0-9_-]{0,39}$/i.test(route.id || '') ? route.id : newId();
+  return {
+    id, name,
+    description: String(route.description || '').trim().slice(0, 160),
+    modelId: model.id, effort: route.effort,
+  };
+}
+
+function saveRoutes(routes) {
+  if (!Array.isArray(routes)) throw new Error('Routes must be a list.');
+  if (routes.length > 60) throw new Error('Keep the routing table under 60 rows.');
+  const used = new Set();
+  state.routes = routes.map((route, i) => {
+    const clean = cleanRoute(route);
+    if (!clean) throw new Error(`Route ${i + 1} needs a name, a known model, and a reasoning level that model supports.`);
+    if (used.has(clean.id)) clean.id = newId();
+    used.add(clean.id);
+    return clean;
+  });
+  saveState();
+  broadcast('routes', state.routes);
+  return state.routes;
 }
 let saveTimer = null;
 function saveState() { clearTimeout(saveTimer); saveTimer = setTimeout(saveStateNow, 300); }
@@ -168,11 +254,44 @@ async function cloneRepo(spec) {
 }
 
 // ---------- tasks ----------
-async function createTask({ repoId, title, prompt, agent, base, fullAuto }) {
+function selectModel(modelId, effort) {
+  const model = getModel(modelId);
+  if (!model) throw new Error('Choose a model from the catalog.');
+  effort = effort || model.defaultEffort || model.efforts[0];
+  if (!model.efforts.includes(effort)) {
+    throw new Error(`${model.name} does not support "${effort}" reasoning.`);
+  }
+  return { modelId: model.id, effort };
+}
+
+function taskAgentName(agent) {
+  return agent === 'codex' ? 'Codex' : agent === 'opencode' ? 'OpenCode' : 'Claude Code';
+}
+
+function taskModelName(task) {
+  const model = task.modelId && getModel(task.modelId);
+  return model ? model.name : taskAgentName(task.agent);
+}
+
+async function createTask({ repoId, title, prompt, agent, base, fullAuto, modelId, effort, routeId }) {
   const repo = findRepo(repoId);
   if (!repo) throw new Error('Pick a repository.');
   if (!prompt || !prompt.trim()) throw new Error('Write a prompt for the agent.');
-  if (!['claude', 'codex'].includes(agent)) throw new Error('Pick Claude Code or Codex.');
+  if (!modelId && routeId) {
+    const route = state.routes.find(r => r.id === routeId);
+    if (!route) throw new Error('That task type no longer exists. Pick a model explicitly.');
+    modelId = route.modelId;
+    effort = effort || route.effort;
+  }
+  if (modelId) {
+    ({ modelId, effort } = selectModel(modelId, effort));
+    agent = 'opencode';
+  } else if (!['claude', 'codex'].includes(agent)) {
+    throw new Error('Choose a model from the catalog.');
+  }
+  if (agent === 'opencode' && !which(BIN.opencode)) {
+    throw new Error('OpenCode CLI not found. Install it, or fix PATH, then try again.');
+  }
   title = (title || '').trim() || prompt.trim().split('\n')[0].slice(0, 60);
   base = (base || repo.defaultBranch || 'main').trim();
 
@@ -182,6 +301,7 @@ async function createTask({ repoId, title, prompt, agent, base, fullAuto }) {
   const wtPath = path.join(WORKTREE_DIR, repo.name, slug + (agent === 'codex' ? '-codex' : ''));
   const task = {
     id, repoId, repoName: repo.name, title, prompt, agent, base, branch, path: wtPath, fullAuto: !!fullAuto,
+    routeId: routeId || null, modelId: modelId || null, effort: effort || null,
     status: 'starting', createdAt: Date.now(), runs: 0, changedFiles: 0, sessionId: null, prUrl: null, note: '',
   };
   state.tasks.unshift(task); taskChanged(task);
@@ -225,11 +345,24 @@ function agentCommand(task, prompt, resume) {
   const p = prompt.startsWith('-') ? ' ' + prompt : prompt;
   if (task.agent === 'claude') {
     const a = ['-p', p, '--output-format', 'stream-json', '--verbose'];
+    if (task.model) a.push('--model', task.model);
+    if (task.effort) a.push('--effort', task.effort);
     a.push(...(task.fullAuto ? ['--dangerously-skip-permissions'] : ['--permission-mode', 'acceptEdits']));
     if (resume && task.sessionId) a.push('--resume', task.sessionId);
     return [BIN.claude, a];
   }
+  if (task.agent === 'opencode') {
+    if (!task.modelId) throw new Error('This task has no model selected.');
+    const a = ['run', '--format', 'json', '--model', `${task.modelId}${task.effort ? '#' + task.effort : ''}`];
+    if (task.title) a.push('--title', task.title);
+    if (task.fullAuto) a.push('--auto'); else a.push('--agent', OPENCODE_SAFE_AGENT);
+    if (resume && task.sessionId) a.push('--session', task.sessionId);
+    a.push(p);
+    return [BIN.opencode, a];
+  }
   const a = ['exec', '--json'];
+  if (task.model) a.push('--model', task.model);
+  if (task.effort) a.push('-c', `model_reasoning_effort="${task.effort}"`);
   a.push(...(task.fullAuto ? ['--dangerously-bypass-approvals-and-sandbox'] : ['--sandbox', 'workspace-write']));
   if (resume && task.sessionId) a.push('resume', task.sessionId, p); else a.push(p);
   return [BIN.codex, a];
@@ -239,7 +372,7 @@ function startAgent(task, prompt, resume = false) {
   const [cmd, argv] = agentCommand(task, prompt, resume);
   if (!which(cmd)) {
     task.status = 'failed';
-    task.note = `Could not find the ${task.agent === 'claude' ? 'claude' : 'codex'} command. Install it, then send a follow-up.`;
+    task.note = `Could not find the ${task.agent} command. Install it, then send a follow-up.`;
     appendLine(task, 'err', task.note); taskChanged(task); return;
   }
   let l = live.get(task.id);
@@ -247,12 +380,22 @@ function startAgent(task, prompt, resume = false) {
   if (l.proc) throw new Error('This task is already running.');
 
   appendLine(task, 'you', prompt);
-  const proc = spawn(cmd, argv, { cwd: task.path, env: { ...process.env, ORCHESTRATOR_TASK: task.id }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  const childEnv = { ...process.env, ORCHESTRATOR_TASK: task.id };
+  if (task.agent === 'opencode' && !task.fullAuto) {
+    // OPENCODE_CONFIG_CONTENT is the highest-precedence inline source. Disable
+    // project config discovery too, so a repository cannot replace the policy.
+    childEnv.OPENCODE_CONFIG = OPENCODE_SAFE_CONFIG;
+    childEnv.OPENCODE_CONFIG_CONTENT = JSON.stringify(openCodeSafeConfig());
+    childEnv.OPENCODE_DISABLE_PROJECT_CONFIG = 'true';
+    childEnv.OPENCODE_CONFIG_PROJECT_DISABLE = 'true';
+  }
+  const proc = spawn(cmd, argv, { cwd: task.path, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   l.proc = proc; l.stopping = false;
   task.status = 'running'; task.note = ''; task.runs = (task.runs || 0) + 1; task.startedAt = Date.now();
   taskChanged(task);
+  if (task.modelId) appendLine(task, 'info', `${taskModelName(task)} · reasoning ${task.effort}`);
 
-  const parse = task.agent === 'claude' ? parseClaude : parseCodex;
+  const parse = task.agent === 'claude' ? parseClaude : task.agent === 'codex' ? parseCodex : parseOpenCode;
   let outBuf = '', errBuf = '';
   proc.stdout.on('data', d => {
     outBuf += d.toString();
@@ -356,6 +499,47 @@ function parseCodex(task, raw) {
   else if (t === 'error') appendLine(task, 'err', ev.message || raw);
 }
 
+function parseOpenCode(task, raw) {
+  if (!raw.trim()) return;
+  let ev; try { ev = JSON.parse(raw); } catch { return appendLine(task, 'raw', raw); }
+  const sid = ev.sessionID || ev.sessionId || ev.session_id
+    || (ev.part && (ev.part.sessionID || ev.part.sessionId));
+  if (sid && sid !== task.sessionId) { task.sessionId = sid; saveState(); }
+
+  const part = ev.part || {};
+  if (ev.type === 'text') {
+    const text = part.text ?? ev.text;
+    if (text) appendLine(task, 'text', text);
+  } else if (ev.type === 'reasoning') {
+    const text = part.text ?? ev.text;
+    if (text) appendLine(task, 'dim', short(text, 300));
+  } else if (ev.type === 'tool_use') {
+    const tool = part.tool || part.name || 'tool';
+    const st = part.state || {};
+    const input = st.input || part.input || {};
+    const problem = st.status === 'error' || st.error;
+    if (problem) {
+      const err = st.error;
+      const msg = typeof err === 'string' ? err : (err && (err.message || err.data?.message)) || '';
+      appendLine(task, 'err', `${tool}: ${short(msg || st.output || 'failed', 300)}`);
+    } else {
+      appendLine(task, 'tool', toolSummary(tool, input));
+    }
+  } else if (ev.type === 'step_finish') {
+    const tokens = part.tokens || {};
+    const inputTokens = Number(tokens.input || 0), outputTokens = Number(tokens.output || 0);
+    if (inputTokens || outputTokens) appendLine(task, 'dim', `${inputTokens} input / ${outputTokens} output tokens`);
+    if (part.cost) appendLine(task, 'dim', `Cost: $${Number(part.cost).toFixed(4)}`);
+  } else if (ev.type === 'error') {
+    const err = ev.error;
+    const msg = ev.message || (typeof err === 'string' ? err : err && (err.message || err.data?.message))
+      || (err && JSON.stringify(err)) || raw;
+    appendLine(task, 'err', short(msg, 400));
+  } else if (ev.type !== 'step_start') {
+    appendLine(task, 'dim', short(raw, 300));
+  }
+}
+
 // ---------- diff ----------
 async function getDiff(task) {
   if (!fs.existsSync(task.path)) throw new Error('The worktree folder is gone.');
@@ -386,7 +570,7 @@ async function pushAndPr(task, { title, body, draft }) {
   appendLine(task, 'info', `Pushing ${task.branch}…`);
   await git(task.path, 'push', '-u', 'origin', `HEAD:refs/heads/${task.branch}`);
   if (!task.prUrl) {
-    const a = ['pr', 'create', '--title', title, '--body', body || `${task.prompt}\n\n_Made with ${task.agent === 'claude' ? 'Claude Code' : 'Codex'} via Orchestrator._`,
+    const a = ['pr', 'create', '--title', title, '--body', body || `${task.prompt}\n\n_Made with ${taskModelName(task)}${task.effort ? ' (' + task.effort + ')' : ''} via Orchestrator._`,
       '--base', task.base, '--head', task.branch];
     if (draft) a.push('--draft');
     const out = await run('gh', a, { cwd: task.path, timeout: 120000 });
@@ -422,9 +606,132 @@ function openPath(p, app) {
   spawn('open', a, { detached: true, stdio: 'ignore' }).unref();
 }
 
+// ---------- private remote access over Tailscale ----------
+// The local UI remains loopback-only. When a connected Tailscale address is
+// available, a second listener is bound to that private IP only. Remote
+// browsers must unlock once with a long-lived secret stored on this Mac.
+let REMOTE = null;       // { ip, dnsName, port }
+let remoteServer = null;
+let remoteRetry = null;
+
+function constantTimeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const aa = Buffer.from(a), bb = Buffer.from(b);
+  return aa.length === bb.length && crypto.timingSafeEqual(aa, bb);
+}
+
+function remoteSecret() {
+  if (process.env.ORCH_REMOTE_KEY) return process.env.ORCH_REMOTE_KEY;
+  const file = path.join(DATA_DIR, 'remote-access.key');
+  try {
+    const stored = fs.readFileSync(file, 'utf8').trim();
+    if (stored.length >= 32) return stored;
+  } catch {}
+  const fresh = crypto.randomBytes(24).toString('hex');
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(file, fresh, { mode: 0o600 });
+  try { fs.chmodSync(file, 0o600); } catch {}
+  return fresh;
+}
+
+function remoteCookieDigest() {
+  return crypto.createHash('sha256').update('orchestrator-remote-v1:' + remoteSecret()).digest('hex');
+}
+function remoteCookieOk(req) {
+  let got = '';
+  for (const part of (req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i >= 0 && part.slice(0, i).trim() === 'orch_remote') {
+      try { got = decodeURIComponent(part.slice(i + 1).trim()); } catch { return false; }
+    }
+  }
+  return constantTimeEqual(got, remoteCookieDigest());
+}
+function setRemoteCookie(res) {
+  // Lax (not Strict) so the cookie survives the top-level cross-site
+  // navigation to this private link; state-changing endpoints are POST-only.
+  res.setHeader('Set-Cookie', `orch_remote=${remoteCookieDigest()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000`);
+}
+function remoteLockedPage(badKey) {
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orchestrator — private access</title><style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#171719;color:#f2f2f7;font:15px/1.5 -apple-system,BlinkMacSystemFont,sans-serif}
+main{width:min(440px,88vw);padding:30px;border:1px solid #3a3a3c;border-radius:14px;background:#232325}
+h1{font-size:20px;margin:0 0 6px}p{color:#a1a1a6}label{display:block;margin:18px 0 5px}input{box-sizing:border-box;width:100%;padding:9px;border-radius:7px;border:1px solid #555;background:#171719;color:inherit}
+button{margin-top:10px;padding:8px 15px;border:0;border-radius:7px;background:#3b8cf0;color:#fff;font:inherit;cursor:pointer}.err{color:#ff817a}
+</style></head><body><main><h1>Orchestrator</h1><p>Remote access is locked. Open the private access link copied from the Mac that runs Orchestrator.</p>
+${badKey ? '<p class="err">That access link is not valid.</p>' : ''}
+<form method="get" action="/"><label for="key">Access key</label><input id="key" name="key" type="password" autocomplete="off" autofocus placeholder="Paste the key from the private link"><button type="submit">Unlock</button></form>
+</main></body></html>`;
+}
+function remoteState() {
+  if (!REMOTE) return null;
+  const host = REMOTE.ip.includes(':') ? `[${REMOTE.ip}]` : REMOTE.ip;
+  const base = `http://${host}:${REMOTE.port}/`;
+  return {
+    url: base, accessUrl: base + '?key=' + encodeURIComponent(remoteSecret()),
+    dnsName: REMOTE.dnsName || '',
+    dnsUrl: REMOTE.dnsName ? `http://${REMOTE.dnsName}:${REMOTE.port}/` : '',
+  };
+}
+function allowedHostname(hostname) {
+  if (hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1') return true;
+  if (!REMOTE) return false;
+  return hostname === REMOTE.ip.toLowerCase() || (!!REMOTE.dnsName && hostname === REMOTE.dnsName.toLowerCase());
+}
+function tailscaleExecutable() {
+  if (process.env.ORCH_TAILSCALE_BIN) return process.env.ORCH_TAILSCALE_BIN;
+  for (const p of [
+    '/Applications/Tailscale.app/Contents/MacOS/Tailscale',
+    '/Applications/Tailscale.app/Contents/MacOS/tailscale',
+    '/opt/homebrew/bin/tailscale', '/usr/local/bin/tailscale',
+  ]) { try { fs.accessSync(p, fs.constants.X_OK); return p; } catch {} }
+  return which('tailscale');
+}
+async function discoverTailscale() {
+  if (process.env.ORCH_TAILSCALE_IP) {
+    return { ip: process.env.ORCH_TAILSCALE_IP, dnsName: process.env.ORCH_TAILSCALE_DNS || '' };
+  }
+  const exe = tailscaleExecutable();
+  if (!exe) return null;
+  try {
+    const out = await run(exe, ['status', '--json'], { timeout: 6000 });
+    const d = JSON.parse(out);
+    if (d.BackendState !== 'Running') return null;
+    const ip = ((d.Self && d.Self.TailscaleIPs) || []).find(x => /^\d+\.\d+\.\d+\.\d+$/.test(x));
+    if (!ip) return null;
+    return { ip, dnsName: String((d.Self && d.Self.DNSName) || '').replace(/\.$/, '') };
+  } catch { return null; }
+}
+function scheduleRemoteRetry() {
+  if (args.includes('--no-remote') || process.env.ORCH_NO_REMOTE === '1' || remoteRetry) return;
+  remoteRetry = setTimeout(() => { remoteRetry = null; connectTailscale(); }, 15000);
+  remoteRetry.unref?.();
+}
+async function connectTailscale() {
+  if (REMOTE || remoteServer || args.includes('--no-remote') || process.env.ORCH_NO_REMOTE === '1') return;
+  const ts = await discoverTailscale();
+  if (shuttingDown) return;
+  if (!ts) return scheduleRemoteRetry();
+  const s = http.createServer(requestListener(true));
+  s.once('error', e => {
+    console.error(`Remote access unavailable: ${e.message}`);
+    if (remoteServer === s) remoteServer = null;
+    REMOTE = null;
+    scheduleRemoteRetry();
+  });
+  s.listen(PORT, ts.ip, () => {
+    remoteServer = s;
+    REMOTE = { ip: ts.ip, dnsName: ts.dnsName || '', port: PORT };
+    const shownHost = ts.ip.includes(':') ? `[${ts.ip}]` : ts.ip;
+    console.log(`ORCH_REMOTE http://${shownHost}:${PORT}/`);
+    broadcast('remote', remoteState());
+  });
+}
+
 // ---------- HTTP ----------
 function send(res, status, body, type = 'application/json') {
-  res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+  res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
   res.end(type === 'application/json' ? JSON.stringify(body) : body);
 }
 function readBody(req) {
@@ -436,12 +743,27 @@ function readBody(req) {
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
 
 let PORT = 0;
-const server = http.createServer(async (req, res) => {
-  // Only answer to this machine, by its own name (stops other websites reaching in).
+async function handleRequest(req, res, remote = false) {
+  // Only answer to this machine's names, or the private Tailscale address
+  // (stops other websites reaching in through DNS rebinding).
   const host = req.headers.host || '';
-  if (host !== `127.0.0.1:${PORT}` && host !== `localhost:${PORT}`) return send(res, 403, { error: 'Forbidden' });
-  const url = new URL(req.url, `http://${host}`);
+  let hostUrl;
+  try { hostUrl = new URL('http://' + host); } catch { return send(res, 403, { error: 'Forbidden' }); }
+  const hostname = hostUrl.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  if (Number(hostUrl.port || 80) !== PORT || !allowedHostname(hostname)) return send(res, 403, { error: 'Forbidden' });
+  const url = new URL(req.url, hostUrl);
   const p = url.pathname;
+
+  if (remote && !remoteCookieOk(req)) {
+    if ((req.method === 'GET' || req.method === 'HEAD') && p === '/' && url.searchParams.has('key')) {
+      if (constantTimeEqual(url.searchParams.get('key') || '', remoteSecret())) {
+        setRemoteCookie(res); res.writeHead(302, { Location: '/' }); res.end(); return;
+      }
+      return send(res, 401, remoteLockedPage(true), 'text/html; charset=utf-8');
+    }
+    if (p.startsWith('/api/')) return send(res, 401, { error: 'Remote access is locked. Open the private link from the Orchestrator host first.' });
+    return send(res, 401, remoteLockedPage(false), 'text/html; charset=utf-8');
+  }
 
   if (!p.startsWith('/api/')) {
     const file = p === '/' ? 'index.html' : p.slice(1);
@@ -453,7 +775,9 @@ const server = http.createServer(async (req, res) => {
   }
 
   const token = req.headers['x-orch-token'] || url.searchParams.get('token');
-  if (token !== TOKEN) return send(res, 401, { error: 'Unauthorized' });
+  // A remote device that already unlocked keeps access across a server
+  // restart (its cookie is durable; the local per-process token is not).
+  if (token !== TOKEN && !(remote && remoteCookieOk(req))) return send(res, 401, { error: 'Unauthorized' });
 
   try {
     if (p === '/api/events') {
@@ -470,9 +794,16 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && p === '/api/state') {
       return send(res, 200, {
         repos: state.repos, tasks: state.tasks.map(publicTask),
-        tools: { claude: !!which(BIN.claude), codex: !!which(BIN.codex), gh: !!which(BIN.gh), git: !!which('git') },
-        cloneDir: CLONE_DIR, platform: process.platform,
+        tools: { claude: !!which(BIN.claude), codex: !!which(BIN.codex), opencode: !!which(BIN.opencode), gh: !!which(BIN.gh), git: !!which('git') },
+        models: MODEL_CATALOG, providers: PROVIDERS, routes: state.routes,
+        cloneDir: CLONE_DIR, platform: process.platform, localClient: !remote, remote: remoteState(),
       });
+    }
+    if (req.method === 'POST' && p === '/api/routes') {
+      return send(res, 200, { routes: saveRoutes((await readBody(req)).routes) });
+    }
+    if (req.method === 'POST' && p === '/api/routes/reset') {
+      return send(res, 200, { routes: saveRoutes(DEFAULT_ROUTES.map(r => ({ ...r }))) });
     }
     if (req.method === 'POST' && p === '/api/repos') return send(res, 200, await addLocalRepo((await readBody(req)).path));
     if (req.method === 'POST' && p === '/api/repos/clone') return send(res, 200, await cloneRepo((await readBody(req)).repo));
@@ -496,6 +827,9 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && p === '/api/tasks') {
       const b = await readBody(req);
+      // New clients choose one model (and get one task). The legacy `agents`
+      // array (Claude + Codex comparison) stays supported for existing clients.
+      if (b.modelId || b.routeId) return send(res, 200, { tasks: [publicTask(await createTask(b))] });
       const agents = Array.isArray(b.agents) && b.agents.length ? b.agents : [b.agent];
       const created = [];
       for (const agent of agents) created.push(publicTask(await createTask({ ...b, agent })));
@@ -515,7 +849,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (task && req.method === 'POST' && action === 'stop') return send(res, 200, { stopped: stopTask(task) });
     if (task && req.method === 'POST' && action === 'pr') return send(res, 200, publicTask(await pushAndPr(task, await readBody(req))));
-    if (task && req.method === 'POST' && action === 'open') { openPath(task.path, (await readBody(req)).app); return send(res, 200, { ok: true }); }
+    if (task && req.method === 'POST' && action === 'open') {
+      if (remote) return send(res, 403, { error: 'Opening a folder or editor only works on the Orchestrator host Mac.' });
+      openPath(task.path, (await readBody(req)).app); return send(res, 200, { ok: true });
+    }
     if (task && req.method === 'POST' && action === 'rename') {
       const b = await readBody(req); if (b.title && b.title.trim()) { task.title = b.title.trim(); taskChanged(task); }
       return send(res, 200, publicTask(task));
@@ -525,7 +862,19 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     return send(res, 400, { error: e.message });
   }
-});
+}
+function requestListener(remote) {
+  return (req, res) => {
+    handleRequest(req, res, remote).catch(e => {
+      console.error('Request failed:', e);
+      try {
+        if (!res.headersSent) send(res, 500, { error: 'Internal server error' });
+        else if (!res.writableEnded) res.end();
+      } catch {}
+    });
+  };
+}
+const server = http.createServer(requestListener(false));
 
 // ---------- start and stop ----------
 let shuttingDown = false;
@@ -537,6 +886,8 @@ function shutdown() {
   }
   try { saveStateNow(); } catch {}
   for (const res of clients) { try { res.end(); } catch {} }
+  if (remoteRetry) clearTimeout(remoteRetry);
+  if (remoteServer) remoteServer.close();
   server.close();
   setTimeout(() => process.exit(0), 400);
 }
@@ -564,6 +915,7 @@ function listen(port) {
     const url = `http://127.0.0.1:${PORT}/`;
     console.log(`ORCH_READY ${url}`);
     if (args.includes('--open') && process.platform === 'darwin') spawn('open', [url], { stdio: 'ignore', detached: true }).unref();
+    connectTailscale();
   });
 }
 listen(argPort || lastPort);

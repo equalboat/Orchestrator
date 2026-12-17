@@ -3,7 +3,7 @@ const TOKEN = document.querySelector('meta[name="orch-token"]').content;
 const $ = id => document.getElementById(id);
 const native = window.webkit && window.webkit.messageHandlers; // present inside the Mac app
 
-let S = { repos: [], tasks: [], tools: {}, cloneDir: '', platform: '' };
+let S = { repos: [], tasks: [], tools: {}, models: [], providers: {}, routes: [], cloneDir: '', platform: '', localClient: true, remote: null };
 let selected = localStorage.getItem('orch.selected') || null;
 let activeTab = 'output';
 const logs = new Map(); // taskId -> lines
@@ -18,7 +18,16 @@ async function api(method, url, body) {
   return data;
 }
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const agentName = a => a === 'codex' ? 'Codex' : 'Claude Code';
+const EFFORT_LABELS = { none: 'None', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' };
+const effortLabel = e => EFFORT_LABELS[e] || e || '';
+const agentName = a => a === 'codex' ? 'Codex' : a === 'opencode' ? 'OpenCode' : 'Claude Code';
+const modelById = id => (S.models || []).find(m => m.id === id);
+const modelName = t => {
+  if (t.modelId) { const m = modelById(t.modelId); return m ? m.name : t.modelId; }
+  return agentName(t.agent);
+};
+const taskRouteLabel = t => t.effort ? `${modelName(t)} · ${effortLabel(t.effort)}` : modelName(t);
+const routeName = id => { const r = (S.routes || []).find(x => x.id === id); return r ? r.name : ''; };
 const statusText = { starting: 'Setting up', running: 'Working', done: 'Ready for review', failed: 'Failed', stopped: 'Stopped' };
 function ago(ms) {
   const s = Math.round((Date.now() - ms) / 1000);
@@ -44,6 +53,8 @@ function connect() {
     if (selected === id) select(null); else renderSidebar();
   });
   es.addEventListener('repos', e => { S.repos = JSON.parse(e.data); renderSidebar(); });
+  es.addEventListener('routes', e => { S.routes = JSON.parse(e.data); });
+  es.addEventListener('remote', e => { S.remote = JSON.parse(e.data); renderRemote(); });
   es.addEventListener('line', e => {
     const { id, line } = JSON.parse(e.data);
     if (logs.has(id)) logs.get(id).push(line);
@@ -53,10 +64,16 @@ function connect() {
 }
 
 // ---------- render ----------
-function renderAll() { renderTools(); renderSidebar(); renderMain(); }
+function renderAll() { renderTools(); renderSidebar(); renderMain(); renderRemote(); }
+function renderRemote() {
+  const r = S.remote;
+  $('remoteBtn').classList.toggle('hidden', !(S.localClient !== false && r && r.accessUrl));
+  const localMode = document.querySelector('.seg-btn[data-mode="local"]');
+  if (localMode) localMode.textContent = S.localClient === false ? 'On host Mac' : 'On this Mac';
+}
 function renderTools() {
   const t = S.tools || {};
-  $('toolStatus').innerHTML = [['claude', 'Claude Code'], ['codex', 'Codex'], ['gh', 'GitHub CLI'], ['git', 'git']]
+  $('toolStatus').innerHTML = [['opencode', 'OpenCode'], ['claude', 'Claude Code'], ['codex', 'Codex'], ['gh', 'GitHub CLI'], ['git', 'git']]
     .map(([k, n]) => `<span class="${t[k] ? '' : 'missing'}" title="${t[k] ? 'Found' : 'Not found on this Mac'}">${n}</span>`).join('');
 }
 function renderSidebar() {
@@ -70,7 +87,7 @@ function renderSidebar() {
       ${tasks.length ? tasks.map(t => `<div class="task-item ${t.id === selected ? 'active' : ''}" data-task="${t.id}">
           <span class="status-dot ${t.status}"></span>
           <div class="t"><div class="t1">${esc(t.title)}</div>
-          <div class="t2">${agentName(t.agent)} · ${statusText[t.status] || t.status}${t.changedFiles ? ` · ${t.changedFiles} file${t.changedFiles > 1 ? 's' : ''}` : ''}${t.prUrl ? ' · PR' : ''}</div></div>
+          <div class="t2">${esc(taskRouteLabel(t))} · ${statusText[t.status] || t.status}${t.changedFiles ? ` · ${t.changedFiles} file${t.changedFiles > 1 ? 's' : ''}` : ''}${t.prUrl ? ' · PR' : ''}</div></div>
         </div>`).join('') : '<div class="no-tasks">No tasks yet</div>'}
     </div>`;
   }).join('');
@@ -88,7 +105,9 @@ function renderHeader() {
   const t = S.tasks.find(x => x.id === selected); if (!t) return;
   $('tvDot').className = 'status-dot ' + t.status;
   $('tvTitle').textContent = t.title;
-  $('tvMeta').innerHTML = `<span class="badge">${agentName(t.agent)}</span>
+  $('tvMeta').innerHTML = `<span class="badge">${esc(modelName(t))}</span>
+    ${t.effort ? `<span class="badge" title="Reasoning level">${esc(effortLabel(t.effort))}</span>` : ''}
+    ${t.routeId && routeName(t.routeId) ? `<span class="hint">${esc(routeName(t.routeId))}</span>` : ''}
     <span>${esc(t.repoName)}</span><code>${esc(t.branch)}</code><span>from ${esc(t.base)}</span>
     <span>${statusText[t.status] || t.status}</span><span>${ago(t.createdAt)}</span>${t.fullAuto ? '<span class="badge">Full auto</span>' : ''}`;
   const running = t.status === 'running' || t.status === 'starting';
@@ -97,7 +116,7 @@ function renderHeader() {
   $('prBtn').disabled = running;
   $('viewPrBtn').classList.toggle('hidden', !t.prUrl);
   if (t.prUrl) $('viewPrBtn').href = t.prUrl;
-  const mac = S.platform === 'darwin';
+  const mac = S.platform === 'darwin' && S.localClient !== false;
   $('openFolderBtn').classList.toggle('hidden', !mac);
   $('openCodeBtn').classList.toggle('hidden', !mac);
   $('tvNote').textContent = t.note || '';
@@ -194,6 +213,39 @@ function confirmBox({ title, text, okLabel = 'Delete', checkLabel }) {
 }
 
 // New task
+function modelOptions(selectedId) {
+  const groups = Object.keys(S.providers || {}).map(pid => {
+    const p = S.providers[pid], ms = (S.models || []).filter(m => m.provider === pid);
+    if (!ms.length) return '';
+    return `<optgroup label="${esc(p.name)} — ${esc(p.account)}">${ms.map(m =>
+      `<option value="${esc(m.id)}" ${m.id === selectedId ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</optgroup>`;
+  }).filter(Boolean);
+  return groups.length ? groups.join('') : (S.models || []).map(m =>
+    `<option value="${esc(m.id)}" ${m.id === selectedId ? 'selected' : ''}>${esc(m.name)}</option>`).join('');
+}
+function effortOptions(modelId, selected) {
+  const m = modelById(modelId);
+  return ((m && m.efforts) || []).map(e =>
+    `<option value="${esc(e)}" ${e === selected ? 'selected' : ''}>${esc(effortLabel(e))}</option>`).join('');
+}
+function fillTaskEffort(modelId, selected) {
+  const m = modelById(modelId);
+  const list = (m && m.efforts) || [];
+  const effort = list.includes(selected) ? selected : ((m && m.defaultEffort) || list[0] || '');
+  $('tfEffort').innerHTML = effortOptions(modelId, effort);
+  $('tfEffort').value = effort;
+}
+function applyTaskRoute(routeId) {
+  const r = (S.routes || []).find(x => x.id === routeId);
+  if (!r) {
+    $('tfRouteHint').textContent = 'Custom route — choose a model and reasoning level.';
+    return;
+  }
+  $('tfModel').value = r.modelId;
+  fillTaskEffort(r.modelId, r.effort);
+  $('tfRouteHint').textContent = r.description || '';
+}
+
 async function openTaskDialog(repoId) {
   if (!S.repos.length) return openRepoDialog();
   $('tfRepo').innerHTML = S.repos.map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('');
@@ -201,8 +253,24 @@ async function openTaskDialog(repoId) {
   $('tfRepo').value = repoId || (cur && cur.repoId) || localStorage.getItem('orch.repo') || S.repos[0].id;
   if (!$('tfRepo').value) $('tfRepo').value = S.repos[0].id;
   $('tfPrompt').value = ''; $('tfTitle').value = ''; $('tfError').textContent = '';
-  $('tfClaude').disabled = !S.tools.claude; $('tfCodex').disabled = !S.tools.codex;
-  $('tfClaude').checked = !!S.tools.claude; $('tfCodex').checked = !S.tools.claude && !!S.tools.codex;
+  // Full auto must always be an explicit choice for each new task.
+  $('tfAuto').checked = false;
+  $('tfSubmit').disabled = !S.tools.opencode;
+  if (!S.tools.opencode) $('tfError').textContent = 'OpenCode CLI not found. Install it or fix PATH, then reopen Orchestrator.';
+  $('tfRoute').innerHTML = '<option value="">Custom / no preset</option>' +
+    (S.routes || []).map(r => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join('');
+  let route = cur && cur.routeId ? (S.routes || []).find(r => r.id === cur.routeId) : null;
+  const savedRoute = localStorage.getItem('orch.route');
+  route = route || (S.routes || []).find(r => r.id === savedRoute) || (S.routes || [])[0] || null;
+  $('tfRoute').value = route ? route.id : '';
+  // Always open with the route's saved defaults. Do not silently carry a
+  // previous task's one-off override under a preset label.
+  const startModel = (route && route.modelId) || ((S.models || [])[0] || {}).id || '';
+  const startEffort = (route && route.effort) || '';
+  $('tfModel').innerHTML = modelOptions(startModel);
+  $('tfModel').value = startModel;
+  fillTaskEffort(startModel, startEffort);
+  $('tfRouteHint').textContent = route ? (route.description || '') : 'Custom route — choose a model and reasoning level.';
   await loadBranches();
   $('taskDialog').showModal(); $('tfPrompt').focus();
 }
@@ -216,15 +284,106 @@ async function loadBranches() {
   } catch (e) { $('tfError').textContent = e.message; }
 }
 dialogSubmit($('taskDialog'), $('taskForm'), async () => {
-  const agents = [$('tfClaude').checked && 'claude', $('tfCodex').checked && 'codex'].filter(Boolean);
-  if (!agents.length) throw new Error('Pick at least one agent.');
+  if (!S.tools.opencode) throw new Error('OpenCode CLI not found. Install it or fix PATH, then reopen Orchestrator.');
+  const modelId = $('tfModel').value, effort = $('tfEffort').value, routeId = $('tfRoute').value;
+  if (!modelId) throw new Error('Pick a model.');
+  if (!effort) throw new Error('Pick a reasoning level.');
   localStorage.setItem('orch.repo', $('tfRepo').value);
+  if (routeId) localStorage.setItem('orch.route', routeId);
   const { tasks } = await api('POST', '/api/tasks', {
     repoId: $('tfRepo').value, prompt: $('tfPrompt').value, title: $('tfTitle').value,
-    base: $('tfBase').value, agents, fullAuto: $('tfAuto').checked,
+    base: $('tfBase').value, modelId, effort, routeId: routeId || null, fullAuto: $('tfAuto').checked,
   });
   for (const t of tasks) if (!S.tasks.find(x => x.id === t.id)) S.tasks.unshift(t);
   activeTab = 'output'; select(tasks[0].id);
+});
+
+// Model routing
+let routeDraft = [];
+function newRouteId() {
+  let id;
+  do { id = 'route-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6); }
+  while ((S.routes || []).some(r => r.id === id) || routeDraft.some(r => r.id === id));
+  return id;
+}
+function renderRoutingRows() {
+  const head = '<div class="route-row route-head"><span>Task type</span><span>Model</span><span>Reasoning</span><span></span></div>';
+  const rows = routeDraft.map((r, i) => `<div class="route-row" data-i="${i}">
+    <input class="route-name-input" aria-label="Task type name" placeholder="Task type name" value="${esc(r.name)}">
+    <select class="route-model-input" aria-label="Model">${modelOptions(r.modelId)}</select>
+    <select class="route-effort-input" aria-label="Reasoning level">${effortOptions(r.modelId, r.effort)}</select>
+    <button type="button" class="route-remove" title="Remove task type" aria-label="Remove ${esc(r.name)}" data-rm-route="${i}">×</button>
+  </div>`).join('');
+  $('routingRows').innerHTML = head + (rows || '<div class="routing-empty">No task types yet. You can still start a task with a custom model.</div>');
+}
+function openRoutingDialog() {
+  routeDraft = (S.routes || []).map(r => ({ ...r }));
+  $('rtError').textContent = '';
+  renderRoutingRows();
+  $('routingDialog').showModal();
+}
+$('routingBtn').addEventListener('click', openRoutingDialog);
+$('rtAdd').addEventListener('click', () => {
+  const first = (S.models || [])[0] || { id: '', defaultEffort: '' };
+  routeDraft.push({ id: newRouteId(), name: 'New task type', description: '', modelId: first.id, effort: first.defaultEffort || (first.efforts || [])[0] || '' });
+  renderRoutingRows();
+  const inputs = $('routingRows').querySelectorAll('.route-name-input');
+  const input = inputs[inputs.length - 1];
+  if (input) { input.focus(); input.select(); }
+});
+$('routingRows').addEventListener('input', e => {
+  const row = e.target.closest('[data-i]'); if (!row) return;
+  if (e.target.classList.contains('route-name-input')) routeDraft[+row.dataset.i].name = e.target.value;
+});
+$('routingRows').addEventListener('change', e => {
+  const row = e.target.closest('[data-i]'); if (!row) return;
+  const r = routeDraft[+row.dataset.i];
+  if (e.target.classList.contains('route-model-input')) {
+    r.modelId = e.target.value;
+    const m = modelById(r.modelId);
+    if (!m.efforts.includes(r.effort)) r.effort = m.defaultEffort || m.efforts[0] || '';
+    const effortSelect = row.querySelector('.route-effort-input');
+    effortSelect.innerHTML = effortOptions(r.modelId, r.effort);
+    effortSelect.value = r.effort;
+  } else if (e.target.classList.contains('route-effort-input')) {
+    r.effort = e.target.value;
+  }
+});
+$('routingRows').addEventListener('click', e => {
+  const btn = e.target.closest('[data-rm-route]'); if (!btn) return;
+  routeDraft.splice(+btn.dataset.rmRoute, 1);
+  renderRoutingRows();
+});
+dialogSubmit($('routingDialog'), $('routingForm'), async () => {
+  const rows = [...$('routingRows').querySelectorAll('.route-row[data-i]')];
+  const routes = rows.map(row => {
+    const i = +row.dataset.i;
+    return {
+      id: routeDraft[i].id, description: routeDraft[i].description || '',
+      name: row.querySelector('.route-name-input').value.trim(),
+      modelId: row.querySelector('.route-model-input').value,
+      effort: row.querySelector('.route-effort-input').value,
+    };
+  });
+  if (routes.some(r => !r.name)) throw new Error('Give every task type a name.');
+  const { routes: saved } = await api('POST', '/api/routes', { routes });
+  S.routes = saved;
+});
+
+// Private remote access link (Tailscale)
+$('remoteBtn').addEventListener('click', () => {
+  if (!S.remote || !S.remote.accessUrl) return;
+  $('remoteLink').value = S.remote.accessUrl;
+  $('remoteCopyNote').textContent = '';
+  $('remoteDialog').showModal();
+  $('remoteLink').select();
+});
+$('remoteCopy').addEventListener('click', async () => {
+  const input = $('remoteLink'); input.focus(); input.select();
+  let copied = false;
+  try { if (navigator.clipboard) { await navigator.clipboard.writeText(input.value); copied = true; } } catch {}
+  if (!copied) { try { copied = document.execCommand('copy'); } catch {} }
+  $('remoteCopyNote').textContent = copied ? 'Copied to the clipboard.' : 'Copy the selected link manually.';
 });
 
 // Add repository
@@ -269,7 +428,7 @@ $('prBtn').addEventListener('click', () => {
   } else {
     $('prHint').textContent = `Commits the changes on ${t.branch}, pushes the branch to GitHub and opens a pull request into ${t.base}.`;
     $('prTitle').value = t.title;
-    $('prBody').value = `${t.prompt}\n\nMade with ${agentName(t.agent)} via Orchestrator.`;
+    $('prBody').value = `${t.prompt}\n\nMade with ${taskRouteLabel(t)} via Orchestrator.`;
     $('prBody').closest('label').classList.remove('hidden'); $('prDraft').closest('label').classList.remove('hidden');
     $('prSubmit').textContent = 'Push & open PR';
   }
@@ -286,6 +445,8 @@ $('newTaskBtn').addEventListener('click', () => openTaskDialog());
 $('addRepoBtn').addEventListener('click', openRepoDialog);
 $('emptyAddRepo').addEventListener('click', () => S.repos.length ? openTaskDialog() : openRepoDialog());
 $('tfRepo').addEventListener('change', loadBranches);
+$('tfRoute').addEventListener('change', e => applyTaskRoute(e.target.value));
+$('tfModel').addEventListener('change', e => fillTaskEffort(e.target.value));
 $('repoList').addEventListener('click', async e => {
   const nt = e.target.closest('[data-newtask]'); if (nt) return openTaskDialog(nt.dataset.newtask);
   const rr = e.target.closest('[data-rmrepo]');

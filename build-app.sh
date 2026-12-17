@@ -10,7 +10,7 @@ NODE="$(command -v node || true)"
 [ -n "$NODE" ] || { echo "Node.js not found. Install it (for example: brew install node), then try again."; exit 1; }
 NODE="$(cd "$(dirname "$NODE")" && pwd -P)/$(basename "$NODE")"
 
-for tool in git gh claude codex; do
+for tool in git gh opencode claude codex; do
   if command -v "$tool" >/dev/null; then echo "  found  $tool"; else echo "  missing $tool (the app works without it, but that feature will be off)"; fi
 done
 
@@ -24,9 +24,10 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/server"
 swiftc -O mac/main.swift -o "$APP/Contents/MacOS/Orchestrator" -framework Cocoa -framework WebKit
 
 cp server.js "$APP/Contents/Resources/server/"
+cp model-catalog.js "$APP/Contents/Resources/server/"
 cp -R public "$APP/Contents/Resources/server/public"
 printf '%s' "$NODE" > "$APP/Contents/Resources/node-path.txt"
-printf '%s' "$PATH" > "$APP/Contents/Resources/shell-path.txt"   # so the app finds claude, codex and gh like your Terminal does
+printf '%s' "$PATH" > "$APP/Contents/Resources/shell-path.txt"   # so the app finds opencode, claude, codex and gh like your Terminal does
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
