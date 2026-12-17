@@ -1,0 +1,8 @@
+{
+  "id": "slug-fix",
+  "title": "Trim slug edges after punctuation conversion",
+  "instructions": "Change slugify(input) in lib/slug.js so lowercase ASCII slugs replace runs of non-alphanumeric characters with one hyphen and remove leading and trailing hyphens. Keep the existing string TypeError and all mid-string behavior unchanged. Do not edit tests.",
+  "relevantFiles": [
+    { "path": "lib/slug.js", "startLine": 1, "endLine": 30 }
+  ]
+}

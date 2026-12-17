@@ -5,6 +5,11 @@ inside the existing Orchestrator repo and reuses its model catalog, but it is
 not wired into the Orchestrator server/UI yet. There are no live model or
 GitHub calls in this slice.
 
+The later project-agnostic, budgeted slice lives in
+[`lowcost/README.md`](./lowcost/README.md). It reuses the same catalog and
+guarded-worktree ideas while adding per-task budgets, bounded exact-match
+edits, plan mode, and two fixture projects. This Twillor slice is unchanged.
+
 ```
 intake → route → financial verifier → failing regression → fix loop
        → verify → commit → independent review → checkpoint

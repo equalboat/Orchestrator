@@ -1,0 +1,18 @@
+{
+  "responses": {
+    "coder": [
+      {
+        "content": {
+          "summary": "Trim leading and trailing hyphens after collapsing runs.",
+          "edits": [
+            {
+              "path": "lib/slug.js",
+              "oldText": "  return input.toLowerCase().replace(/[^a-z0-9]+/g, '-');",
+              "newText": "  return input.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

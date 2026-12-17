@@ -1,0 +1,18 @@
+{
+  "responses": {
+    "coder": [
+      {
+        "content": {
+          "summary": "Use exact integer half-up rounding.",
+          "edits": [
+            {
+              "path": "src/round.js",
+              "oldText": "  return Math.floor(numerator / denominator);",
+              "newText": "  return Math.floor((2 * numerator + denominator) / (2 * denominator));"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

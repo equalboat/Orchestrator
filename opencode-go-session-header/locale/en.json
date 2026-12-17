@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "OpenCode Go session header",
+    "description": "Sends the required OpenCode session identifier with requests to the OpenCode Go (Fast) model route."
+  }
+}

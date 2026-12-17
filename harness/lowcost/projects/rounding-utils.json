@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "id": "rounding-utils",
+  "description": "Small Node arithmetic fixture using a plain assertion script as its check.",
+  "checks": [
+    {
+      "name": "rounding-unit",
+      "command": ["node", "tests/rounding.test.js"],
+      "timeoutMs": 15000,
+      "successIncludes": ["rounding checks passed"]
+    }
+  ],
+  "allowedPaths": ["src/round.js"],
+  "budgets": {
+    "maxCalls": 3,
+    "maxInputTokens": 4000,
+    "maxOutputTokens": 800,
+    "maxElapsedMs": 30000,
+    "maxEstimatedSpendUsd": 0.05
+  },
+  "maxFixAttempts": 2,
+  "review": { "mode": "none" },
+  "independentExpectedResults": null,
+  "pricing": {}
+}

@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "id": "rounding-utils-live-pilot",
+  "description": "Synthetic one-call live pilot. Peak DeepSeek Flash prices: cache hit $0.006/M, cache miss $0.30/M, output $1.20/M (official list prices, USD, retrieved 2026-12-17).",
+  "checks": [
+    {
+      "name": "rounding-unit",
+      "command": ["node", "tests/rounding.test.js"],
+      "timeoutMs": 15000,
+      "successIncludes": ["rounding checks passed"]
+    }
+  ],
+  "allowedPaths": ["src/round.js"],
+  "budgets": {
+    "maxCalls": 1,
+    "maxInputTokens": 4000,
+    "maxOutputTokens": 800,
+    "maxElapsedMs": 30000,
+    "maxEstimatedSpendUsd": 0.002
+  },
+  "maxFixAttempts": 1,
+  "review": { "mode": "none" },
+  "independentExpectedResults": null,
+  "pricing": {
+    "deepseek/deepseek-flash": {
+      "inputUsdPerMillion": 0.3,
+      "cachedInputUsdPerMillion": 0.006,
+      "outputUsdPerMillion": 1.2
+    }
+  }
+}

@@ -212,12 +212,30 @@ npm install --no-save jsdom
 node test/ui-test.js "$PWD"
 ```
 
+## Low-cost local harness slice
+
+The project-agnostic, budgeted runner lives in [`harness/lowcost/`](./harness/lowcost/README.md).
+It runs only with a mocked provider and synthetic fixtures in this slice; it is not wired into the
+Orchestrator server or UI yet, and it never pushes, opens PRs, merges, or deploys.
+
+```sh
+node harness/lowcost/cli.js demo
+node --test harness/lowcost/tests/lowcost.test.js
+```
+
+The demo runs two small fixture repos with different fixed test commands and checks a zero-call
+no-op, a routine fix with no reviewer, a budget stop, a plan-mode write denial, and a resume that
+skips completed work. Per-project caps cover calls, input/output tokens, elapsed time, and
+estimated spend where prices are supplied; the full rules and current limits are in
+[`harness/lowcost/README.md`](./harness/lowcost/README.md).
+
 ## Files
 
 - `server.js` — HTTP API, task/worktree lifecycle, OpenCode + native adapters, Tailscale remote gate
 - `model-catalog.js` — model list, reasoning variants, starter routing table
 - `provider-settings.js` — provider labels, descriptions, and the shaped settings response
 - `harness/` — first local, dry-run Twillor workflow slice; see [`harness/README.md`](harness/README.md)
+- `harness/lowcost/` — project-agnostic budgeted runner, mocked demo, two Node fixture repos, and tests; see [`harness/lowcost/README.md`](harness/lowcost/README.md)
 - `public/` — the web UI (task dialog, Model routing dialog, remote link dialog)
 - `mac/main.swift` — small Mac app shell
 - `build-app.sh` — builds the app bundle (includes `model-catalog.js` and `provider-settings.js`)

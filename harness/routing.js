@@ -32,6 +32,32 @@ const ROUTES = Object.freeze({
     preferredEffort: null,
     allowProviderDefault: true,
   }),
+  // Low-cost project harness routes. These are deliberately separate from the
+  // Twillor slice's routes above so existing behaviour stays unchanged.
+  lowCostCoding: Object.freeze({
+    role: 'coder',
+    label: 'Low-cost routine coding',
+    displayName: 'DeepSeek V4.1 Flash',
+    modelId: 'deepseek/deepseek-flash',
+    preferredEffort: 'low',
+    allowProviderDefault: true,
+  }),
+  riskReview: Object.freeze({
+    role: 'reviewer',
+    label: 'Read-only review for risky paths',
+    displayName: 'Claude Sonnet 5.5',
+    modelId: 'claude-agent/sonnet',
+    preferredEffort: 'low',
+    allowProviderDefault: true,
+  }),
+  financialOracle: Object.freeze({
+    role: 'oracle',
+    label: 'Independent expected results for financial math',
+    displayName: 'Gemini 4 Neon',
+    modelId: 'google/gemini-4-neon',
+    preferredEffort: 'medium',
+    allowProviderDefault: false,
+  }),
 });
 
 function planRoute(routeName, { availableModels } = {}) {

@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "id": "slug-utils",
+  "description": "Small Node string fixture using a strict verifier script with different arguments.",
+  "checks": [
+    {
+      "name": "slug-verify",
+      "command": ["node", "tests/verify-slug.js", "--strict"],
+      "timeoutMs": 15000,
+      "successIncludes": ["slug checks passed"]
+    }
+  ],
+  "allowedPaths": ["lib/slug.js"],
+  "budgets": {
+    "maxCalls": 3,
+    "maxInputTokens": 4000,
+    "maxOutputTokens": 800,
+    "maxElapsedMs": 30000,
+    "maxEstimatedSpendUsd": 0.05
+  },
+  "maxFixAttempts": 2,
+  "review": { "mode": "none" },
+  "independentExpectedResults": null,
+  "pricing": {}
+}
