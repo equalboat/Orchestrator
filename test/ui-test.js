@@ -58,6 +58,11 @@ const env = { ...process.env, ORCH_HOME: path.join(T, 'home'), ORCH_CLAUDE_BIN: 
   const $ = id => w.document.getElementById(id);
   const click = el => el.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
   const change = el => el.dispatchEvent(new w.Event('change', { bubbles: true }));
+  const pointer = (type, props = {}) => {
+    const e = new w.Event(type, { bubbles: true, cancelable: true });
+    for (const [k, v] of Object.entries(props)) Object.defineProperty(e, k, { value: v });
+    return e;
+  };
   const until = async (fn, what, ms = 10000) => { const e = Date.now() + ms; while (Date.now() < e) { if (fn()) return; await sleep(100); } throw new Error('timeout: ' + what); };
 
   await until(() => $('toolStatus').children.length === 5, 'tool status');
@@ -71,6 +76,17 @@ const env = { ...process.env, ORCH_HOME: path.join(T, 'home'), ORCH_CLAUDE_BIN: 
   ok(firstRoute.querySelector('.route-name-input').value === 'Orchestrator' &&
     firstRoute.querySelector('.route-model-input').value === 'openai/gpt-6.3-astra' &&
     firstRoute.querySelector('.route-effort-input').value === 'max', 'routing row shows Orchestrator → GPT-6.3 Astra → Max');
+  ok($('routingResize').getAttribute('role') === 'separator' && $('routingResize').tabIndex === 0, 'Model routing has a keyboard-accessible resize handle');
+  ok($('routingDialog').style.height === '', 'Model routing opens at its default height until resized');
+  $('routingResize').dispatchEvent(pointer('pointerdown', { button: 0, pointerId: 7, clientY: 100 }));
+  w.dispatchEvent(pointer('pointermove', { pointerId: 7, clientY: 200 }));
+  const stretchedHeight = parseFloat($('routingDialog').style.height);
+  ok(stretchedHeight > 600, 'dragging the lower-right handle stretches Model routing downward');
+  w.dispatchEvent(pointer('pointerup', { pointerId: 7 }));
+  ok(Number(w.localStorage.getItem('orch.routingHeight')) === Math.round(stretchedHeight), 'the stretched height is remembered');
+  $('routingDialog').close('cancel');
+  click($('routingBtn'));
+  ok(Math.round(parseFloat($('routingDialog').style.height)) === Math.round(stretchedHeight), 'Model routing reopens at the remembered height');
   $('routingDialog').close('cancel');
 
   click($('emptyAddRepo'));

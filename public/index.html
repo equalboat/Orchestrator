@@ -100,7 +100,7 @@
 <dialog id="routingDialog">
   <form method="dialog" id="routingForm">
     <h3>Model routing</h3>
-    <p class="hint">Defaults for each task type. You can still override the model and reasoning level on any individual task.</p>
+    <p class="hint">Defaults for each task type. You can still override the model and reasoning level on any individual task. Drag the lower-right corner to see more.</p>
     <div id="routingRows" class="routing-rows"></div>
     <div class="error" id="rtError"></div>
     <div class="dialog-actions routing-actions">
@@ -109,6 +109,9 @@
       <button class="btn" value="cancel" formnovalidate>Cancel</button>
       <button class="btn primary" id="rtSave" value="ok">Save routing</button>
     </div>
+    <div id="routingResize" class="route-resize-handle" role="separator" aria-orientation="horizontal"
+         aria-label="Resize Model routing window" title="Drag to resize. Use Up/Down arrows. Double-click to reset."
+         tabindex="0"></div>
   </form>
 </dialog>
 

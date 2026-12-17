@@ -25,7 +25,9 @@ You can still change the model or reasoning for that one task.
 
 **Sidebar → Model routing…** edits the saved defaults. You can rename rows, add task types,
 remove them, and pick a different model or any reasoning level that the model supports. The order
-is the order the starter table was created with; drag-and-drop is not needed.
+is the order the starter table was created with; drag-and-drop is not needed. Drag the lower-right
+corner to make the routing window taller (the height is remembered), or use Up/Down arrows on the
+handle; Home or a double-click resets its height.
 
 The starter routes include the two examples from the original brief:
 

@@ -300,6 +300,70 @@ dialogSubmit($('taskDialog'), $('taskForm'), async () => {
 
 // Model routing
 let routeDraft = [];
+const ROUTING_HEIGHT_KEY = 'orch.routingHeight';
+let routingResize = null;
+
+function routingViewportHeight() {
+  return (window.visualViewport && window.visualViewport.height) || window.innerHeight || document.documentElement.clientHeight || 800;
+}
+function currentRoutingHeight() {
+  const dlg = $('routingDialog');
+  return parseFloat(dlg.style.height) || dlg.getBoundingClientRect().height || 0;
+}
+function applyRoutingHeight(px) {
+  const dlg = $('routingDialog');
+  if (!Number.isFinite(px) || px <= 0) { dlg.style.removeProperty('height'); return; }
+  const min = Math.min(320, Math.max(200, routingViewportHeight() - 32));
+  const max = Math.max(min, Math.floor(routingViewportHeight() - 32));
+  dlg.style.height = Math.round(Math.min(Math.max(px, min), max)) + 'px';
+}
+function saveRoutingHeight() {
+  const h = currentRoutingHeight();
+  if (h > 0) localStorage.setItem(ROUTING_HEIGHT_KEY, String(Math.round(h)));
+}
+function resetRoutingHeight() {
+  localStorage.removeItem(ROUTING_HEIGHT_KEY);
+  $('routingDialog').style.removeProperty('height');
+}
+function finishRoutingResize(e) {
+  if (!routingResize || (e && e.pointerId !== routingResize.pointerId)) return;
+  try { $('routingResize').releasePointerCapture && $('routingResize').releasePointerCapture(routingResize.pointerId); } catch {}
+  routingResize = null;
+  $('routingDialog').classList.remove('resizing');
+  saveRoutingHeight();
+}
+$('routingResize').addEventListener('pointerdown', e => {
+  if (e.button !== undefined && e.button !== 0) return;
+  e.preventDefault();
+  routingResize = {
+    pointerId: e.pointerId, startY: e.clientY,
+    startHeight: currentRoutingHeight() || routingViewportHeight() * 0.72,
+  };
+  try { $('routingResize').setPointerCapture && $('routingResize').setPointerCapture(e.pointerId); } catch {}
+  $('routingDialog').classList.add('resizing');
+});
+window.addEventListener('pointermove', e => {
+  if (!routingResize || e.pointerId !== routingResize.pointerId) return;
+  e.preventDefault();
+  applyRoutingHeight(routingResize.startHeight + e.clientY - routingResize.startY);
+}, { passive: false });
+window.addEventListener('pointerup', finishRoutingResize);
+window.addEventListener('pointercancel', finishRoutingResize);
+$('routingResize').addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    applyRoutingHeight((currentRoutingHeight() || routingViewportHeight() * 0.72) + (e.key === 'ArrowDown' ? 24 : -24));
+    saveRoutingHeight();
+  } else if (e.key === 'Home') {
+    e.preventDefault();
+    resetRoutingHeight();
+  }
+});
+$('routingResize').addEventListener('dblclick', resetRoutingHeight);
+window.addEventListener('resize', () => {
+  const dlg = $('routingDialog');
+  if (dlg.open && dlg.style.height) applyRoutingHeight(parseFloat(dlg.style.height));
+});
 function newRouteId() {
   let id;
   do { id = 'route-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6); }
@@ -320,6 +384,8 @@ function openRoutingDialog() {
   routeDraft = (S.routes || []).map(r => ({ ...r }));
   $('rtError').textContent = '';
   renderRoutingRows();
+  const savedHeight = Number(localStorage.getItem(ROUTING_HEIGHT_KEY));
+  if (savedHeight > 0) applyRoutingHeight(savedHeight); else $('routingDialog').style.removeProperty('height');
   $('routingDialog').showModal();
 }
 $('routingBtn').addEventListener('click', openRoutingDialog);
